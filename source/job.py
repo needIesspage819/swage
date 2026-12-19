@@ -169,7 +169,8 @@ def parse_job():
     return operation, root, source, output, parts, budget
 
 
-PART_RULES = {"box": {"size"}, "cylinder": {"radius", "depth"}, "sphere": {"radius"}}
+PART_RULES = {"box": {"size"}, "cylinder": {"radius", "depth"}, "sphere": {"radius"},
+              "lathe": {"profile", "closed"}}
 COMMON_PART_KEYS = {"kind", "name", "pos", "rotation", "color", "bevel"}
 HEX_COLOR = re.compile(r"#[0-9a-fA-F]{6}\Z")
 
@@ -186,6 +187,126 @@ def vector3(value, low, high, name):
     return tuple(number(x, low, high, name) for x in value)
 
 
+LATHE_EPS = 1e-8
+
+
+def orientation(a, b, c):
+    return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+
+
+def intersects(a, b, c, d):
+    def on(p, q, x):
+        return all(min(u, v) - LATHE_EPS <= z <= max(u, v) + LATHE_EPS for u, v, z in zip(p, q, x))
+
+    ca, da, ac, bc = (orientation(a, b, c), orientation(a, b, d),
+                      orientation(c, d, a), orientation(c, d, b))
+    if ((ca > LATHE_EPS and da < -LATHE_EPS) or (da > LATHE_EPS and ca < -LATHE_EPS)) and (
+            (ac > LATHE_EPS and bc < -LATHE_EPS) or (bc > LATHE_EPS and ac < -LATHE_EPS)):
+        return True
+    return any(abs(o) <= LATHE_EPS and on(p, q, x)
+               for o, p, q, x in ((ca, a, b, c), (da, a, b, d), (ac, c, d, a), (bc, c, d, b)))
+
+
+def lathe_profile(data, tag):
+    closed = data["closed"]
+    profile = data["profile"]
+    segments = data.get("segments", 48)
+    smooth = data.get("smooth", True)
+    if type(closed) is not bool or type(smooth) is not bool:
+        raise ValueError(f"{tag} closed and smooth must be booleans")
+    if type(segments) is not int or not 8 <= segments <= 128:
+        raise ValueError(f"{tag} segments must be an integer from 8 to 128")
+    if not isinstance(profile, list) or not (3 if closed else 2) <= len(profile) <= 128:
+        raise ValueError(f"{tag} profile needs {(3 if closed else 2)} to 128 [radius, z] pairs")
+    points = []
+    for pair in profile:
+        if not isinstance(pair, list) or len(pair) != 2:
+            raise ValueError(f"{tag} profile point must be a [radius, z] pair")
+        r = number(pair[0], 0, 500, f"{tag} profile radius")
+        z = number(pair[1], -1000, 1000, f"{tag} profile z")
+        if 0 < r < 1e-6:
+            raise ValueError(f"{tag} use radius 0 for a pole or radius at least 0.000001")
+        points.append((r, z))
+    if closed:
+        if any(r == 0 for r, _ in points):
+            raise ValueError(f"{tag} a closed ring profile must stay off the axis")
+    else:
+        if any(a[1] > b[1] for a, b in zip(points, points[1:])):
+            raise ValueError(f"{tag} an open profile must progress from lowest to highest z")
+        if points[-1][1] - points[0][1] < 1e-6 or any(r == 0 for r, _ in points[1:-1]):
+            raise ValueError(f"{tag} an open profile needs positive height and can touch the axis only at its ends")
+        if not any(r > 0 for r, _ in points):
+            raise ValueError(f"{tag} an open profile cannot lie entirely on the axis")
+        if points[0][0] > 0:
+            points.insert(0, (0.0, points[0][1]))
+        if points[-1][0] > 0:
+            points.append((0.0, points[-1][1]))
+    size = len(points)
+    for i, p in enumerate(points):
+        left, right = points[(i - 1) % size], points[(i + 1) % size]
+        if math.dist(p, right) < 1e-6:
+            raise ValueError(f"{tag} profile has duplicate or negligibly close adjacent points")
+        if abs(orientation(left, p, right)) <= LATHE_EPS and sum(
+                (b - a) * (c - b) for a, b, c in zip(left, p, right)) < -LATHE_EPS:
+            raise ValueError(f"{tag} profile doubles back over an edge")
+        for j in range(i + 2, size):
+            if i == 0 and j == size - 1:
+                continue  # the first and last edges meet at the seam
+            if intersects(p, right, points[j], points[(j + 1) % size]):
+                raise ValueError(f"{tag} profile crosses or touches itself")
+    area2 = sum(p[0] * q[1] - p[1] * q[0]
+                for p, q in zip(points, points[1:] + points[:1]))
+    if abs(area2) <= LATHE_EPS:
+        raise ValueError(f"{tag} profile has no area")
+    if area2 < 0:
+        points.reverse()
+    return {"closed": closed, "profile": points, "segments": segments, "smooth": smooth}
+
+
+def make_lathe(part):
+    points = part["profile"]
+    segments = part["segments"]
+    ring_coords = [(math.cos(2 * math.pi * j / segments), math.sin(2 * math.pi * j / segments))
+                   for j in range(segments)]
+    vertices, faces, smooth_flags, rings = [], [], [], []
+    for r, z in points:
+        start = len(vertices)
+        if r == 0:
+            vertices.append((0, 0, z))
+            rings.append((start,))
+        else:
+            vertices.extend((r * x, r * y, z) for x, y in ring_coords)
+            rings.append(tuple(range(start, start + segments)))
+    last = len(points) if part["closed"] else len(points) - 1
+    for i in range(last):
+        nxt = (i + 1) % len(points)
+        a, b = rings[i], rings[nxt]
+        if len(a) == len(b) == 1:
+            continue
+        # Contour orientation determines face normal direction. Collapse poles
+        # to a single vertex instead of producing coincident ring triangles.
+        smooth = part["smooth"] and (part["closed"] or points[i][1] != points[nxt][1])
+        for j in range(segments):
+            k = (j + 1) % segments
+            if len(a) == 1:
+                face = (a[0], b[k], b[j])
+            elif len(b) == 1:
+                face = (a[j], a[k], b[0])
+            else:
+                face = (a[j], a[k], b[k], b[j])
+            faces.append(face)
+            smooth_flags.append(smooth)
+    mesh = bpy.data.meshes.new(part["name"] + " profile")
+    mesh.from_pydata(vertices, (), faces)
+    mesh.update()
+    for face, flag in zip(mesh.polygons, smooth_flags):
+        face.use_smooth = flag
+    ob = bpy.data.objects.new(part["name"], mesh)
+    bpy.context.collection.objects.link(ob)
+    ob.location = part["pos"]
+    return ob
+
+
 def validate_parts(data):
     if not isinstance(data, list) or not 1 <= len(data) <= 128:
         raise ValueError("parts must contain 1 to 128 primitive objects")
@@ -196,10 +317,11 @@ def validate_parts(data):
             raise ValueError(f"{tag} must be an object")
         kind = item.get("kind")
         rule = PART_RULES.get(kind) if isinstance(kind, str) else None
-        if rule is None or not rule <= item.keys() or item.keys() - COMMON_PART_KEYS - rule:
-            raise ValueError(f"{tag} requires kind box (size), cylinder (radius, depth) or sphere (radius), plus valid optional fields")
-        if kind == "sphere" and "bevel" in item:
-            raise ValueError(f"{tag} sphere does not accept bevel")
+        mode_keys = {"segments", "smooth"} if kind == "lathe" else set()
+        if rule is None or not rule <= item.keys() or item.keys() - COMMON_PART_KEYS - rule - mode_keys:
+            raise ValueError(f"{tag} requires kind box (size), cylinder (radius, depth), sphere (radius) or lathe (profile, closed), plus valid optional fields")
+        if kind in {"sphere", "lathe"} and "bevel" in item:
+            raise ValueError(f"{tag} {kind} does not accept bevel")
         part_name = item.get("name", f"{kind.title()} {index:02d}")
         if (not isinstance(part_name, str) or not part_name.strip()
                 or len(part_name.encode("utf-8")) > 60 or any(ord(c) < 32 for c in part_name)):
@@ -214,6 +336,11 @@ def validate_parts(data):
                 "pos": vector3(item.get("pos", [0, 0, 0]), -10000, 10000, f"{tag} pos"),
                 "rotation": tuple(math.radians(v) for v in vector3(item.get("rotation", [0, 0, 0]),
                                   -3600, 3600, f"{tag} rotation"))}
+        if kind == "lathe":
+            part.update(lathe_profile(item, tag))
+            part["bevel"] = 0
+            parts.append(part)
+            continue
         if kind == "box":
             part["size"] = vector3(item["size"], .01, 1000, f"{tag} size")
             bevel_max = .49 * min(part["size"])
@@ -241,9 +368,9 @@ def build_geometry(parts, label):
         elif p["kind"] == "cylinder":
             bpy.ops.mesh.primitive_cylinder_add(vertices=16, radius=p["radius"], depth=p["depth"],
                                               location=p["pos"])
-        else:
+        elif p["kind"] == "sphere":
             bpy.ops.mesh.primitive_uv_sphere_add(segments=16, ring_count=8, radius=p["radius"], location=p["pos"])
-        ob = bpy.context.object
+        ob = make_lathe(p) if p["kind"] == "lathe" else bpy.context.object
         ob.name = p["name"]
         ob.rotation_euler = p["rotation"]
         color = p["color"]

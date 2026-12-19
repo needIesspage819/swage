@@ -2,9 +2,9 @@
 
 AI-agent optimized Blender tool. Less waste, more quality.
 
-Swage is a lightweight Windows x64 interface and command runner for **your installed Blender**. Agents write validated JSON recipes instead of new Python for routine modeling, inspection, and GLB export. The output is an editable, real Blender scene.
+Swage is a lightweight Windows x64 interface and command runner for **your installed Blender**. Build boxes, cylinders, spheres and smooth turned profiles or hollow rings. Try examples/Optic-07.json for the full optical-lamp model. Agents write validated JSON recipes instead of new Python for routine modeling, inspection, and GLB export. The output is an editable, real Blender scene.
 
-**Current preview: v0.1.2.** Blender is neither bundled nor replaced. The portable executable is an unsigned preview, not a system-wide installer. Windows automation gates are not evidence that a particular PC or Studio import was tested.
+**Current preview: v0.1.3.** Blender is neither bundled nor replaced. The portable executable is an unsigned preview, not a system-wide installer. Windows automation gates are not evidence that a particular PC or Studio import was tested.
 
 ## Start here
 

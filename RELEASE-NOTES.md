@@ -1,7 +1,7 @@
-# Swage 0.1.2 — preserve bevels and evaluated mesh shape
+# Swage 0.1.3
 
-- Export now applies supported Blender modifiers to the outgoing GLB while leaving the .blend unmodified. It explicitly rejects unsupported mixed shape-key and modifier cases instead of silently losing detail.
-- The first RAO model verified in Blender preserved **3,180 triangles across all 25 meshes**, where 0.1.1's GLB had 588. Node counts, transforms and material counts agreed.
-- The optional triangle cap is still per mesh. The Wayfinder's 188-triangle maximum passes 188 and fails 187 without a final GLB. The Roblox preset is 20,000 per mesh for general assets; avatar rules differ.
-- Verified with real Blender 4.3.2 on Linux through the same Go runner. Windows x64 is cross-compiled; native Windows and Roblox Studio imports are not yet verified. This unsigned portable preview is not an installer.
-- The app uses your separately installed Blender. No source Blender distribution, personal data, old promotional render, or third-party catalog assets are included.
+- New smooth lathe profiles for turned bodies and hollow rings, with editable native geometry and optional per-mesh limits.
+- Export retains evaluated bevels on compatible meshes. Unsupported mixtures of baked modifiers and morphs are rejected rather than reduced.
+- An original 96-part precision desk light was built from the included Optic-07 recipe and reopened from GLB in Blender; all 118,856 triangles matched.
+- Windows x64 preview: exact packaged CLI and GUI smoke tested on GitHub Windows. Blender jobs verified on Linux; not an installer, not tested on your PC or in Roblox Studio.
+- Blender is required and installed separately; the app remains a focused agent companion, not an independent replacement for the full editor.

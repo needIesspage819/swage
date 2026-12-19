@@ -26,7 +26,7 @@ import (
 var worker []byte
 
 const appName = "Swage"
-const appVersion = "0.1.2"
+const appVersion = "0.1.3"
 const resultPrefix = "BLENDER_AGENT_RESULT "
 const jobTimeout = 5 * time.Minute
 const maxCustomTriangles = 10_000_000 // Matches the bundled worker input bound.
@@ -192,6 +192,16 @@ func verifyJob(path string) (string, jobSpec, error) {
 		return "", j, err
 	}
 	return p, j, nil
+}
+
+// The Run job file picker and tests use this exact boundary. The job is
+// inspected, not rewritten: a quick-action preset won't affect a chosen file.
+func readWorkspaceJob(workspace, path string) (jobSpec, error) {
+	if _, err := relativeAsset(workspace, path, ".json"); err != nil {
+		return jobSpec{}, err
+	}
+	_, job, err := verifyJob(path)
+	return job, err
 }
 
 func makeJob(workspace string, j jobSpec) (string, func(), error) {

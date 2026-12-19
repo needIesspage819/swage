@@ -88,6 +88,30 @@ func TestBudgetOptions(t *testing.T) {
 	}
 }
 
+func TestRunJobPickerAcceptsLatheWithoutRewriting(t *testing.T) {
+	work := t.TempDir()
+	plan := []byte(`{"operation":"build","output":"lens.blend","triangle_limit":384,"parts":[{"kind":"lathe","profile":[[0,0],[1,0],[1,1],[0,1]],"closed":false,"segments":48}]}`)
+	p := filepath.Join(work, "lens plan.json")
+	if err := os.WriteFile(p, plan, 0600); err != nil {
+		t.Fatal(err)
+	}
+	j, err := readWorkspaceJob(work, p)
+	if err != nil || j.Operation != "build" || j.Preset != "" || j.TriangleLimit == nil || *j.TriangleLimit != 384 {
+		t.Fatalf("plan: %+v  %v", j, err)
+	}
+	current, err := os.ReadFile(p)
+	if err != nil || !bytes.Equal(plan, current) {
+		t.Fatalf("selected plan changed: %v", err)
+	}
+	outside := filepath.Join(t.TempDir(), "lens plan.json")
+	if err = os.WriteFile(outside, plan, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = readWorkspaceJob(work, outside); err == nil {
+		t.Fatal("outside plan should not be accepted in the GUI")
+	}
+}
+
 func TestFixedArguments(t *testing.T) {
 	a := blenderArgs(`C:\System Temp\job.py`, `D:\Project Folder\作業.json`)
 	want := []string{"--background", "--factory-startup", "--disable-autoexec", "--python-exit-code", "1", "--python", `C:\System Temp\job.py`, "--", `D:\Project Folder\作業.json`}

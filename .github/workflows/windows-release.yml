@@ -12,7 +12,7 @@ on:
         default: false
         type: boolean
   push:
-    branches: ['release/v*']
+    branches: ['release/v*', 'publish/v*']
 
 permissions:
   contents: read
@@ -50,6 +50,8 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           if ($env:GITHUB_EVENT_NAME -eq 'push' -and $env:GITHUB_REF.StartsWith('refs/heads/release/')) {
             $version = $env:GITHUB_REF.Substring('refs/heads/release/'.Length)
+          } elseif ($env:GITHUB_EVENT_NAME -eq 'push' -and $env:GITHUB_REF.StartsWith('refs/heads/publish/')) {
+            $version = $env:GITHUB_REF.Substring('refs/heads/publish/'.Length)
           } elseif ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') {
             $version = $env:MANUAL_VERSION
             if ($env:GITHUB_REF -notin @('refs/heads/main', "refs/heads/release/$version")) {
@@ -138,6 +140,10 @@ jobs:
             "Not verified here: Windows Blender integration, native Roblox Studio import, or your PC."
             "Swage.exe SHA-256: $before"
           ) | Set-Content -Encoding utf8 (Join-Path $payload.FullName 'BUILD-INFO.txt')
+          Copy-Item -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'README.md') -Destination $payload.FullName
+          Copy-Item -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'RELEASE-NOTES.md') -Destination $payload.FullName
+          Copy-Item -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'examples') -Destination $payload.FullName -Recurse
+          Copy-Item -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'RELEASE-NOTES.md') -Destination $output.FullName
           $name = "Swage-$version-Windows-x64.zip"
           $zip = Join-Path $output.FullName $name
           Compress-Archive -Path (Join-Path $payload.FullName '*') -DestinationPath $zip -CompressionLevel Optimal
@@ -155,11 +161,12 @@ jobs:
           path: |
             ${{ runner.temp }}/swage-dist/*.zip
             ${{ runner.temp }}/swage-dist/SHA256SUMS.txt
+            ${{ runner.temp }}/swage-dist/RELEASE-NOTES.md
           if-no-files-found: error
           retention-days: 7
 
   stage-draft:
-    if: github.repository_id == '1503630034' && github.event.repository.private == false && github.event_name == 'workflow_dispatch' && inputs.stage_draft == true
+    if: github.repository_id == '1503630034' && github.event.repository.private == false && ((github.event_name == 'workflow_dispatch' && inputs.stage_draft == true) || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/publish/v')))
     needs: native
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -170,7 +177,7 @@ jobs:
         with:
           name: swage-windows-tested
           path: dist
-      - name: Keep only a verified draft, not a published release
+      - name: Verify draft assets before applying the requested release mode
         shell: bash
         working-directory: dist
         env:
@@ -181,6 +188,13 @@ jobs:
           export GH_PROMPT_DISABLED=1
           [[ "$VERSION" =~ ^v(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$ ]]
           asset="Swage-$VERSION-Windows-x64.zip"
+          publish=false
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            [[ "$GITHUB_REF" == "refs/heads/publish/$VERSION" ]] || exit 1
+            publish=true
+          fi
+          test -s RELEASE-NOTES.md
+          grep -Fx "# Swage $(printf %s "$VERSION" | cut -c2-)" RELEASE-NOTES.md
           # PowerShell emits CRLF. Compare the recorded one-line hash without
           # letting any path in the manifest choose what this job reads.
           wanted="$(sha256sum "$asset")"
@@ -192,10 +206,17 @@ jobs:
           [[ -z "$existing_release" && -z "$existing_tag" ]] || { echo 'Release or tag already exists.'; exit 1; }
           gh release create "$VERSION" "$asset" SHA256SUMS.txt -R "$repo" --target "$GITHUB_SHA" --draft \
             --title "Swage $VERSION" \
-            --notes 'Windows x64 preview. Native CLI version/help and GUI startup/close were checked on a GitHub Windows runner. Blender is separate; Windows Blender integration and a standard-user PC test remain unverified.'
+            --prerelease --notes-file RELEASE-NOTES.md
           [[ "$(gh release view "$VERSION" -R "$repo" --json isDraft --jq .isDraft)" == true ]]
           mkdir verify
           gh release download "$VERSION" -R "$repo" -p "$asset" -p SHA256SUMS.txt -D verify
           cmp "$asset" "verify/$asset"
           cmp SHA256SUMS.txt verify/SHA256SUMS.txt
-          echo 'Verified draft assets. No release was published.'
+          if [[ "$publish" == true ]]; then
+            gh release edit "$VERSION" -R "$repo" --draft=false --prerelease
+            [[ "$(gh api "repos/$repo/commits/$VERSION" --jq .sha)" == "$GITHUB_SHA" ]]
+            [[ "$(gh release view "$VERSION" -R "$repo" --json isDraft,isPrerelease --jq '[.isDraft,.isPrerelease] | @tsv')" == $'false\ttrue' ]]
+            echo "Published and verified Swage $VERSION preview."
+          else
+            echo 'Verified draft assets. No release was published.'
+          fi

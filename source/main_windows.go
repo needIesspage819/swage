@@ -242,7 +242,7 @@ func (g *application) init() {
 	if g.headingFont != 0 {
 		pSendMessage.Call(c.title, wmSetFont, g.headingFont, 1)
 	}
-	c.subtitle = g.add(0, "STATIC", "Local Blender workspace  /  Demo, inspect and export  /  v"+appVersion, 0, 0)
+	c.subtitle = g.add(0, "STATIC", "Local Blender workspace  /  Build, inspect and export  /  v"+appVersion, 0, 0)
 	c.blenderLabel = g.add(0, "STATIC", "Blender", 0, 0)
 	c.workspaceLabel = g.add(0, "STATIC", "Workspace", 0, 0)
 	c.projectLabel = g.add(0, "STATIC", "Project", 0, 0)
@@ -261,11 +261,11 @@ func (g *application) init() {
 	c.budgetNumber = g.add(wsExClientEdge, "EDIT", "", wsTabStop|esAutoHScroll|esNumber, 0)
 	pSendMessage.Call(c.budgetNumber, 0x00C5, 8, 0)
 	c.budgetNote = g.add(0, "STATIC", "Quick actions only", 0, 0)
-	c.demo = g.add(0, "BUTTON", "Create demo", wsTabStop, idDemo)
+	c.job = g.add(0, "BUTTON", "Run job…", wsTabStop, idJob)
 	c.inspect = g.add(0, "BUTTON", "Inspect project", wsTabStop, idInspect)
 	c.export = g.add(0, "BUTTON", "Export GLB", wsTabStop, idExport)
 	c.open = g.add(0, "BUTTON", "Open in Blender", wsTabStop, idOpen)
-	c.job = g.add(0, "BUTTON", "Run job…", wsTabStop, idJob)
+	c.demo = g.add(0, "BUTTON", "Quick sample", wsTabStop, idDemo)
 	c.cancel = g.add(0, "BUTTON", "Cancel", wsTabStop, idCancel)
 	c.logLabel = g.add(0, "STATIC", "ACTIVITY LOG", 0, 0)
 	c.log = g.add(wsExClientEdge, "EDIT", "Select Blender and a folder to begin. Existing projects and exports are not replaced.", wsTabStop|wsVScroll|esMultiLine|esAutoVScroll|esReadOnly, 0)
@@ -301,8 +301,8 @@ func (g *application) layout() {
 	move(c.budgetNumber, m+labelWidth+s(255), s(203), s(101), s(28))
 	move(c.budgetNote, m+labelWidth+s(367), s(207), right-m-labelWidth-s(367), s(24))
 	x := m
-	for i, btn := range []uintptr{c.demo, c.inspect, c.export, c.open, c.job, c.cancel} {
-		size := []int{100, 109, 94, 113, 92, 67}[i]
+	for i, btn := range []uintptr{c.job, c.inspect, c.export, c.open, c.demo, c.cancel} {
+		size := []int{96, 109, 94, 113, 105, 67}[i]
 		move(btn, x, s(247), s(size), s(32))
 		x += s(size + 6)
 	}
@@ -430,23 +430,13 @@ func (g *application) execute(id int) {
 		if jobFile == "" {
 			return
 		}
-		if _, err = relativeAsset(g.workspace, jobFile, ".json"); err != nil {
+		j, err = readWorkspaceJob(g.workspace, jobFile)
+		if err != nil {
 			g.fail(err)
 			return
 		}
-		f, e := os.Open(jobFile)
-		if e != nil {
-			g.fail(e)
-			return
-		}
-		j, e = decodeJob(f)
-		_ = f.Close()
-		if e != nil {
-			g.fail(e)
-			return
-		}
 	} else if id == idDemo {
-		j = jobSpec{Operation: "demo", Output: "Blender Agent Demo.blend"}
+		j = jobSpec{Operation: "demo", Output: "Swage Quick Sample.blend"}
 	} else {
 		r, err := relativeProject(g.workspace, g.project)
 		if err != nil {
@@ -494,7 +484,11 @@ func (g *application) execute(id int) {
 	g.live = &workLog{hwnd: g.hwnd}
 	log := g.live
 	text(g.c.log, "Starting Blender…")
-	text(g.c.status, "Running "+j.Operation+"…")
+	if j.Operation == "demo" {
+		text(g.c.status, "Making quick sample…")
+	} else {
+		text(g.c.status, "Running "+j.Operation+"…")
+	}
 	g.updateButtons()
 	go func() {
 		defer clean()
