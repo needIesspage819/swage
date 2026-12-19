@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -123,19 +124,43 @@ func safeInstalledFile(root, rel string) (string, error) {
 			return "", fmt.Errorf("installed payload path escapes install directory")
 		}
 	}
+	// Inspect one component at a time, starting at the physical prefix. A
+	// successful Lstat of a file alone says nothing about its parent junctions.
+	// Modern Go marks Windows directory junctions ModeIrregular, not ModeSymlink.
 	want := filepath.Join(root, filepath.FromSlash(rel))
-	path, err := filepath.EvalSymlinks(want)
+	var parents []string
+	for p := filepath.Dir(want); ; p = filepath.Dir(p) {
+		parents = append(parents, p)
+		if filepath.Dir(p) == p {
+			break
+		}
+	}
+	for i := len(parents) - 1; i >= 0; i-- {
+		st, err := os.Lstat(parents[i])
+		if err != nil || !st.IsDir() || st.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+			return "", fmt.Errorf("installed payload directory is missing or redirects: %s", rel)
+		}
+	}
+	st, err := os.Lstat(want)
+	if err != nil || !st.Mode().IsRegular() {
+		return "", fmt.Errorf("missing, redirected, or invalid installed payload: %s", rel)
+	}
+	// Only normalize the verified root when constructing the expected spelling:
+	// Windows expands benign 8.3 aliases through FindFirstFileW. Do not accept
+	// an alias supplied by a manifest entry itself as an exact relative path.
+	base, err := filepath.EvalSymlinks(root)
 	if err != nil {
 		return "", err
 	}
-	if !strings.EqualFold(path, want) {
+	expected := filepath.Join(base, filepath.FromSlash(rel))
+	got, err := filepath.EvalSymlinks(want)
+	if err != nil {
+		return "", err
+	}
+	if got != expected && !(runtime.GOOS == "windows" && strings.EqualFold(got, expected)) {
 		return "", fmt.Errorf("installed payload redirects outside its expected path")
 	}
-	st, err := os.Lstat(path)
-	if err != nil || !st.Mode().IsRegular() {
-		return "", fmt.Errorf("missing or invalid installed payload: %s", rel)
-	}
-	return path, nil
+	return got, nil
 }
 
 func fileDigest(path string, max int64) (string, int64, error) {

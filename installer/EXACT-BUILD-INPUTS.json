@@ -14,12 +14,13 @@
     "build-setup.ps1": "91b630d2af39fb587b51ea55c20d5501c3980d19f18e7872c44372de6c0b847c",
     "native-gate.ps1": "0820f770d6d53870a8b121f62345056c9aa385644eb4ebcefe137306a9c7bcf2",
     "prepare_payload.py": "ad3962874c9a42c44d1c4605cb72c3b6cf07d03d3652681dad1163b4dbfaef38",
-    "launcher/core.go": "ded9515b6b99ea7deb68cbb8dd556269fdf1f2ad15a422d17aaf1dbe15976639",
+    "launcher/core.go": "d52b2f3344a91b178b19379fa0bb3f7b70fad4c76e6d7ff0d7369eeaae3d5ddc",
     "launcher/main_windows.go": "dcd820477874926661aaa2bdf1f15915ea323c6c06b89c04c0f270c38e933b5d",
-    "launcher/core_test.go": "8478d93f2c79d840fa9c21ed749fe103eecc09e93ccb987b207310d7b509e874",
+    "launcher/core_test.go": "9ecb98605beae7491e3e747151d0b2b85401b410c9370e6c1300cdc7af2ca4cc",
     "launcher/go.mod": "ca6ed6f8a02ed4cb4b2d1bb8ec95af123b4cc2232dfd375ff9dab6e7307e9c0e",
     "launcher/main_other.go": "b79498c7ef138670650ceb0b1fc2d100a76de2b4c12de7f63c8ab00ffc566eb0",
-    "fetch-native-fixture.ps1": "edd3612777aa93b2aa166123f1156baf49fdeabc9bb07e1961084640c071f127"
+    "fetch-native-fixture.ps1": "edd3612777aa93b2aa166123f1156baf49fdeabc9bb07e1961084640c071f127",
+    "launcher/core_windows_test.go": "8a7f326713cd3538979e12b3d993c0b4eef9de73bcb9226fb6b4ac3c7555b0b1"
   },
   "setup_exe": null,
   "setup_native_verified": false

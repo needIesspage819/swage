@@ -98,3 +98,52 @@ func TestProfileDoesNotUseExistingRedirect(t *testing.T) {
 		t.Fatal("redirected location was touched")
 	}
 }
+
+func TestInstalledPayloadRejectsNestedRedirects(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	target := filepath.Join(outside, "payload.json")
+	if err := os.WriteFile(target, []byte("outside"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(root, "redirect.json")); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	if _, err := safeInstalledFile(root, "redirect.json"); err == nil {
+		t.Fatal("redirected payload file accepted")
+	}
+	if err := os.Symlink(outside, filepath.Join(root, "redirect-dir")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := safeInstalledFile(root, "redirect-dir/payload.json"); err == nil {
+		t.Fatal("redirected payload directory accepted")
+	}
+	// The target file exists under both spellings. Reject a redirect even
+	// when it occurs above the nominal installation root.
+	if _, err := safeInstalledFile(filepath.Join(root, "redirect-dir"), "payload.json"); err == nil {
+		t.Fatal("redirected install root accepted")
+	}
+	child := filepath.Join(outside, "nested")
+	if err := os.Mkdir(child, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(child, "payload.json"), []byte("nested"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := safeInstalledFile(filepath.Join(root, "redirect-dir", "nested"), "payload.json"); err == nil {
+		t.Fatal("redirected ancestor above install root accepted")
+	}
+	direct := filepath.Join(root, "direct")
+	if err := os.Mkdir(direct, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(direct, "payload.json"), []byte("direct"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(direct, filepath.Join(root, "internal")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := safeInstalledFile(root, "internal/payload.json"); err == nil {
+		t.Fatal("symlink inside the payload root accepted")
+	}
+}
