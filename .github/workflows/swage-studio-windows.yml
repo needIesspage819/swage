@@ -78,10 +78,6 @@ jobs:
           # Use the compiler supplied by the Windows image. Do not fetch or guess a replacement.
           $iscc = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Inno Setup 6\ISCC.exe'
           if (-not (Test-Path -LiteralPath $iscc -PathType Leaf)) { throw 'The hosted image lacks the pinned Inno Setup compiler' }
-          $isccItem = Get-Item -LiteralPath $iscc
-          if ($isccItem.VersionInfo.FileVersion -notmatch '^6\.7\.1(?:\.|$| )') {
-            throw "Unexpected Inno Setup compiler version: $($isccItem.VersionInfo.FileVersion)"
-          }
           $launcher = Join-Path $candidate 'SwageStudio.exe'
           Push-Location (Join-Path $src 'launcher')
           try {
@@ -91,6 +87,10 @@ jobs:
           $launcherHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $launcher).Hash.ToLowerInvariant()
           $output = Join-Path $candidate 'build'
           & (Join-Path $src 'build-setup.ps1') -Version $env:RELEASE_VERSION -ISCC $iscc -Launcher $launcher -LauncherSHA256 $launcherHash -Addon $legacy -AddonSHA256 $env:LEGACY_SHA256 -Extension $extension -ExtensionSHA256 $env:EXTENSION_SHA256 -Output $output | Out-Host
+          $inno = Get-Content -LiteralPath (Join-Path $output 'INNO-COMPILER-PROOF.json') -Raw | ConvertFrom-Json
+          if ($inno.ExpectedEngineVersion -cne '6.7.1' -or $inno.CompilerEngineBanner -cne 'Compiler engine version: Inno Setup 6.7.1' -or
+              $inno.HelpExitCode -ne 1 -or $inno.NoOutputProbeExitCode -ne 0) { throw 'Inno 6.7.1 proof missing' }
+          RequireHash $iscc $inno.ISCCSHA256
           $setup = Join-Path $output "Swage-Studio-$env:RELEASE_VERSION-Windows-x64-Setup.exe"
           $setupHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $setup).Hash.ToLowerInvariant()
           $installerReceipt = (Get-Content -LiteralPath (Join-Path $output 'SHA256SUMS.txt') -Raw).Trim()
@@ -102,8 +102,8 @@ jobs:
             ImageVersion=$env:ImageVersion
             LauncherToolchain=($goEnv -join '/')
             LauncherSHA256=$launcherHash
-            CompilerVersion=$isccItem.VersionInfo.FileVersion
-            CompilerSHA256=(Get-FileHash -Algorithm SHA256 -LiteralPath $iscc).Hash.ToLowerInvariant()
+            CompilerVersion=$inno.ExpectedEngineVersion
+            CompilerSHA256=$inno.ISCCSHA256
             SetupSHA256=$setupHash
             LegacyAddonSHA256=$env:LEGACY_SHA256
             OfficialExtensionSHA256=$env:EXTENSION_SHA256
@@ -143,6 +143,7 @@ jobs:
           $files = @(
             $setup
             (Join-Path $build 'SHA256SUMS.txt')
+            (Join-Path $build 'INNO-COMPILER-PROOF.json')
             (Join-Path $candidate 'BUILD-PROVENANCE.json')
             $receipt
             (Join-Path $evidence 'setup.log')
