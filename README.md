@@ -14,7 +14,7 @@ A machined desktop light with an opal diffuser, turned rings, and a one-sided ti
 
 The native Blender scene and re-imported GLB each contained 118,856 triangles across 96 meshes. This is a detailed showcase, not a claim that this asset has been optimized for Roblox.
 
-[Download Swage releases](https://github.com/needIesspage819/swage/releases) · [Swage ChatGPT plugin](https://chatgpt.com/plugins/Plugin_aa7716b3fe5881918d69e6c77060ea68)
+[Download Swage releases](https://github.com/needIesspage819/swage/releases)
 
 
 **Current preview: v0.1.3.** Blender is neither bundled nor replaced. The portable executable is an unsigned preview, not a system-wide installer. Windows automation gates are not evidence that a particular PC or Studio import was tested.
