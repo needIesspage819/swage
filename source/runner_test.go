@@ -1,0 +1,178 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"reflect"
+	"runtime"
+	"strings"
+	"testing"
+)
+
+func TestDecodeJob(t *testing.T) {
+	valid := []string{
+		"\ufeff" + `{"operation":"demo","output":"Demo.blend"}`,
+		`{"operation":"demo","output":"Demo Scene.blend"}`,
+		`{"operation":"inspect","input":"My Scene/final.blend"}`,
+		`{"operation":"export","input":"My Scene/final.blend","output":"Models/final.GLB"}`,
+		`{"operation":"build","output":"Build.blend","parts":[{"kind":"box","size":[1,1,1]}]}`,
+	}
+	for _, s := range valid {
+		if _, err := decodeJob(strings.NewReader(s)); err != nil {
+			t.Errorf("valid %s: %v", s, err)
+		}
+	}
+	invalid := []string{
+		`{"operation":"python","input":"script.py"}`,
+		`{"operation":"inspect","input":"../external.blend"}`,
+		`{"operation":"inspect","input":"Folder\\..\\bad.blend"}`,
+		`{"operation":"inspect","input":"C:\\external.blend"}`,
+		`{"operation":"inspect","input":"\\\\server\\share\\external.blend"}`,
+		`{"operation":"inspect","input":"/external.blend"}`,
+		`{"operation":"demo","output":"out.blend:alternate"}`,
+		`{"operation":"demo","output":"scene.blend","python":"anything"}`,
+		`{"operation":"demo","output":"scene.blend"} {}`,
+		`{"operation":"build","output":"outside.glb","parts":[]}`,
+		`[]`, `null`, `{`,
+	}
+	for _, s := range invalid {
+		if _, err := decodeJob(strings.NewReader(s)); err == nil {
+			t.Errorf("invalid passed: %s", s)
+		}
+	}
+}
+
+func TestBudgetOptions(t *testing.T) {
+	for _, tc := range []struct {
+		mode          int
+		input, expect string
+	}{
+		{0, "9000", `{"operation":"demo","output":"Scene.blend"}`},
+		{1, "9000", `{"operation":"demo","output":"Scene.blend","preset":"roblox"}`},
+		{2, "9000", `{"operation":"demo","output":"Scene.blend","triangle_limit":9000}`},
+		{2, "", ""},
+		{2, "0", ""},
+		{2, "-7", ""},
+		{2, "7.1", ""},
+		{2, "10000001", ""},
+		{2, "9223372036854775808", ""},
+	} {
+		j := jobSpec{Operation: "demo", Output: "Scene.blend"}
+		err := j.quickBudget(tc.mode, tc.input)
+		if tc.expect == "" {
+			if err == nil {
+				t.Errorf("bad custom limit %q passed", tc.input)
+			}
+			continue
+		}
+		b, e := json.Marshal(j)
+		if err != nil || e != nil || string(b) != tc.expect {
+			t.Errorf("budget payload: got %q err %v %v, expected %s", b, err, e, tc.expect)
+		}
+	}
+	for _, s := range []string{
+		`{"operation":"inspect","input":"in.blend","preset":"different"}`,
+		`{"operation":"inspect","input":"in.blend","triangle_limit":0}`,
+		`{"operation":"inspect","input":"in.blend","triangle_limit":-1}`,
+		`{"operation":"inspect","input":"in.blend","triangle_limit":1.5}`,
+		`{"operation":"inspect","input":"in.blend","triangle_limit":"2"}`,
+		`{"operation":"inspect","input":"in.blend","preset":"roblox","triangle_limit":100}`,
+		`{"operation":"build","output":"out.blend","parts":[],"preset":"roblox","triangle_limit":100}`,
+	} {
+		if _, err := decodeJob(strings.NewReader(s)); err == nil {
+			t.Errorf("invalid budget passed: %s", s)
+		}
+	}
+}
+
+func TestFixedArguments(t *testing.T) {
+	a := blenderArgs(`C:\System Temp\job.py`, `D:\Project Folder\作業.json`)
+	want := []string{"--background", "--factory-startup", "--disable-autoexec", "--python-exit-code", "1", "--python", `C:\System Temp\job.py`, "--", `D:\Project Folder\作業.json`}
+	if !reflect.DeepEqual(a, want) {
+		t.Fatalf("arguments changed: %#v", a)
+	}
+}
+
+func TestProjectScope(t *testing.T) {
+	ws := t.TempDir()
+	out := filepath.Join(t.TempDir(), "outside.blend")
+	project := filepath.Join(ws, "my scene.blend")
+	for _, p := range []string{out, project} {
+		if err := os.WriteFile(p, []byte("fixture"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if rel, err := relativeProject(ws, project); err != nil || rel != "my scene.blend" {
+		t.Fatalf("valid: %s %v", rel, err)
+	}
+	if _, err := relativeProject(ws, out); err == nil {
+		t.Fatal("accepted outside workspace")
+	}
+	link := filepath.Join(ws, "link.blend")
+	if err := os.Symlink(out, link); err == nil {
+		if _, err := relativeProject(ws, link); err == nil {
+			t.Fatal("accepted outside symlink")
+		}
+	}
+}
+
+func TestSubprocess(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake Blender test uses a local POSIX shell fixture")
+	}
+	jobRoot := filepath.Join(t.TempDir(), "Scène with spaces")
+	if err := os.Mkdir(jobRoot, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path, clean, err := makeJob(jobRoot, jobSpec{Operation: "demo", Output: "New Scene.blend", Preset: "roblox"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clean()
+	blender := filepath.Join(jobRoot, "blender")
+	const fake = `#!/bin/sh
+set -eu
+test "$#" = 9
+test "$1" = --background
+test "$2" = --factory-startup
+test "$3" = --disable-autoexec
+test "$4" = --python-exit-code
+test "$5" = 1
+test "$6" = --python
+test -s "$7"
+test ! -e "$PWD/job.py"
+test "$8" = --
+test -f "$9"
+test "${9%/*}" = "$PWD"
+grep -F '"preset":"roblox"' "$9" >/dev/null
+printf 'BLENDER_AGENT_RESULT {"ok":true,"operation":"demo"}\n'
+`
+	for name, tc := range map[string]struct {
+		payload string
+		want    string
+	}{
+		"success":         {`{"ok":true,"operation":"demo"}`, ""},
+		"missing-success": {`{"operation":"demo"}`, "did not report success"},
+		"false":           {`{"ok":false,"operation":"demo"}`, "did not report success"},
+		"wrong-operation": {`{"ok":true,"operation":"build"}`, "does not match"},
+		"wrong-type":      {`{"ok":"true","operation":"demo"}`, "invalid Blender worker result"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			body := strings.Replace(fake, `{"ok":true,"operation":"demo"}`, tc.payload, 1)
+			if err = os.WriteFile(blender, []byte(body), 0700); err != nil {
+				t.Fatal(err)
+			}
+			var log bytes.Buffer
+			res, err := runJob(context.Background(), blender, path, &log)
+			if tc.want == "" && (err != nil || !strings.Contains(string(res), `"ok":true`)) {
+				t.Fatalf("subprocess: %s %v + %q", res, err, log.String())
+			}
+			if tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+				t.Fatalf("wanted %q: result %s; err %v + %q", tc.want, res, err, log.String())
+			}
+		})
+	}
+}

@@ -1,0 +1,201 @@
+name: Swage Windows release gate
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Exact source version, e.g. v0.1.2
+        required: true
+        type: string
+      stage_draft:
+        description: After all checks pass, stage a draft release; never publish it
+        default: false
+        type: boolean
+  push:
+    branches: ['release/v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: swage-windows-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  native:
+    if: github.repository_id == '1503630034' && github.event.repository.private == false
+    runs-on: windows-2022
+    timeout-minutes: 12
+    outputs:
+      version: ${{ steps.build.outputs.version }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5
+        with:
+          go-version: '1.27.5'
+          check-latest: false
+          cache: false
+      - name: Build and smoke the same Windows x64 executable that will be packaged
+        id: build
+        shell: pwsh
+        env:
+          MANUAL_VERSION: ${{ inputs.version }}
+          CGO_ENABLED: '0'
+          GOTOOLCHAIN: local
+          GOPROXY: 'off'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ($env:GITHUB_EVENT_NAME -eq 'push' -and $env:GITHUB_REF.StartsWith('refs/heads/release/')) {
+            $version = $env:GITHUB_REF.Substring('refs/heads/release/'.Length)
+          } elseif ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') {
+            $version = $env:MANUAL_VERSION
+            if ($env:GITHUB_REF -notin @('refs/heads/main', "refs/heads/release/$version")) {
+              throw 'Dispatch only from main or its matching release branch.'
+            }
+          } else { throw 'Unexpected release event.' }
+          if ($version -cnotmatch '^v(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$') {
+            throw 'Expected a version like v0.1.2.'
+          }
+          if ((git rev-parse HEAD) -cne $env:GITHUB_SHA) { throw 'Wrong checkout.' }
+          if ((go env GOOS GOARCH GOVERSION) -join '/' -cne 'windows/amd64/go1.27.5') {
+            throw 'Wrong toolchain or native target.'
+          }
+          $payload = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'swage-payload')
+          $output = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'swage-dist')
+          $scratch = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'swage smoke scratch')
+          $exe = Join-Path $payload.FullName 'Swage.exe'
+          Push-Location source
+          try {
+            go test -count=1 -v ./...
+            go build -trimpath -ldflags '-s -w -H windowsgui' -o $exe .
+          } finally { Pop-Location }
+          $before = (Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash.ToLowerInvariant()
+
+          function Test-Cli([string] $arg, [string] $pattern) {
+            $start = [System.Diagnostics.ProcessStartInfo]::new()
+            $start.FileName = $exe
+            $start.WorkingDirectory = $scratch.FullName
+            $start.ArgumentList.Add($arg)
+            $start.UseShellExecute = $false
+            $start.RedirectStandardOutput = $true
+            $start.RedirectStandardError = $true
+            $child = [System.Diagnostics.Process]::Start($start)
+            try {
+              $stdout = $child.StandardOutput.ReadToEndAsync()
+              $stderr = $child.StandardError.ReadToEndAsync()
+              if (-not $child.WaitForExit(10000)) { throw "CLI $arg timed out." }
+              $outText = $stdout.GetAwaiter().GetResult()
+              $errText = $stderr.GetAwaiter().GetResult()
+              if ($child.ExitCode -ne 0 -or $outText -cnotmatch $pattern -or $errText.Trim().Length -ne 0) {
+                throw "CLI $arg failed (exit $($child.ExitCode)). stdout=$outText stderr=$errText"
+              }
+              Write-Host "Verified native CLI $arg."
+            } finally {
+              if (-not $child.HasExited) { $child.Kill($true); $child.WaitForExit(5000) | Out-Null }
+              $child.Dispose()
+            }
+          }
+
+          $plainVersion = [regex]::Escape($version.Substring(1))
+          Test-Cli '--version' "^Swage $plainVersion\s*$"
+          Test-Cli 'help' "(?s)^Swage $plainVersion\b.*CLI: run --blender ABSOLUTE_PATH --job ABSOLUTE_JSON"
+
+          $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+          $principal = [Security.Principal.WindowsPrincipal]::new($identity)
+          $admin = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+          $gui = Start-Process -FilePath $exe -WorkingDirectory $scratch.FullName -PassThru
+          try {
+            for ($i = 0; $i -lt 40; $i++) {
+              $gui.Refresh()
+              if ($gui.HasExited -or $gui.MainWindowHandle -ne 0) { break }
+              Start-Sleep -Milliseconds 250
+            }
+            $gui.Refresh()
+            if ($gui.HasExited -or $gui.MainWindowHandle -eq 0 -or $gui.MainWindowTitle -cne 'Swage') {
+              throw 'Native Swage window did not open under the runner account.'
+            }
+            if (-not $gui.CloseMainWindow()) { throw 'Native Swage window did not accept close.' }
+            if (-not $gui.WaitForExit(8000)) { throw 'Native GUI did not exit after close.' }
+            if ($gui.ExitCode -ne 0) { throw 'Native GUI exited with an error.' }
+          } finally {
+            if (-not $gui.HasExited) { $gui.Kill($true); $gui.WaitForExit(5000) | Out-Null }
+            $gui.Dispose()
+          }
+          if (Get-ChildItem -LiteralPath $scratch.FullName -Force) { throw 'Startup unexpectedly wrote to the scratch folder.' }
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash.ToLowerInvariant() -cne $before) {
+            throw 'The tested executable changed before packaging.'
+          }
+          if ($admin) { Write-Host 'Hosted account has administrator rights. Standard-user startup not tested.' }
+          @(
+            "Swage $version"
+            "Source commit: $env:GITHUB_SHA"
+            "Native GitHub Actions run: https://github.com/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
+            "Runner account has administrator rights: $admin"
+            "Verified: Windows x64 Go tests, CLI version/help, and GUI open/close without file changes in the scratch folder."
+            "Not verified here: Windows Blender integration, native Roblox Studio import, or your PC."
+            "Swage.exe SHA-256: $before"
+          ) | Set-Content -Encoding utf8 (Join-Path $payload.FullName 'BUILD-INFO.txt')
+          $name = "Swage-$version-Windows-x64.zip"
+          $zip = Join-Path $output.FullName $name
+          Compress-Archive -Path (Join-Path $payload.FullName '*') -DestinationPath $zip -CompressionLevel Optimal
+          $check = Join-Path $env:RUNNER_TEMP 'swage-check'
+          Expand-Archive -LiteralPath $zip -DestinationPath $check
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $check 'Swage.exe')).Hash.ToLowerInvariant() -cne $before) {
+            throw 'ZIP does not contain the exact native-tested executable.'
+          }
+          $zipHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
+          "$zipHash  $name" | Set-Content -Encoding ascii (Join-Path $output.FullName 'SHA256SUMS.txt')
+          "version=$version" >> $env:GITHUB_OUTPUT
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: swage-windows-tested
+          path: |
+            ${{ runner.temp }}/swage-dist/*.zip
+            ${{ runner.temp }}/swage-dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 7
+
+  stage-draft:
+    if: github.repository_id == '1503630034' && github.event.repository.private == false && github.event_name == 'workflow_dispatch' && inputs.stage_draft == true
+    needs: native
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: swage-windows-tested
+          path: dist
+      - name: Keep only a verified draft, not a published release
+        shell: bash
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.native.outputs.version }}
+        run: |
+          set -euo pipefail
+          export GH_PROMPT_DISABLED=1
+          [[ "$VERSION" =~ ^v(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$ ]]
+          asset="Swage-$VERSION-Windows-x64.zip"
+          # PowerShell emits CRLF. Compare the recorded one-line hash without
+          # letting any path in the manifest choose what this job reads.
+          wanted="$(sha256sum "$asset")"
+          [[ "$(tr -d '\r' < SHA256SUMS.txt)" == "$wanted" ]]
+          repo="$GITHUB_REPOSITORY"
+          [[ "$(gh api "repos/$repo" --jq .id)" == '1503630034' ]]
+          existing_release="$(gh api --paginate "repos/$repo/releases" | jq -r --arg version "$VERSION" '.[] | select(.tag_name == $version) | .id')"
+          existing_tag="$(gh api "repos/$repo/git/matching-refs/tags/$VERSION" | jq -r --arg ref "refs/tags/$VERSION" '.[] | select(.ref == $ref) | .ref')"
+          [[ -z "$existing_release" && -z "$existing_tag" ]] || { echo 'Release or tag already exists.'; exit 1; }
+          gh release create "$VERSION" "$asset" SHA256SUMS.txt -R "$repo" --target "$GITHUB_SHA" --draft \
+            --title "Swage $VERSION" \
+            --notes 'Windows x64 preview. Native CLI version/help and GUI startup/close were checked on a GitHub Windows runner. Blender is separate; Windows Blender integration and a standard-user PC test remain unverified.'
+          [[ "$(gh release view "$VERSION" -R "$repo" --json isDraft --jq .isDraft)" == true ]]
+          mkdir verify
+          gh release download "$VERSION" -R "$repo" -p "$asset" -p SHA256SUMS.txt -D verify
+          cmp "$asset" "verify/$asset"
+          cmp SHA256SUMS.txt verify/SHA256SUMS.txt
+          echo 'Verified draft assets. No release was published.'
