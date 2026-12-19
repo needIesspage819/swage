@@ -1,6 +1,6 @@
-# Swage 0.1.4
+# Swage 0.1.5
 
-- Add optional build templates for repeated parts. References may change only the name, position, and rotation; geometry, color, and limits still use the same strict validation.
-- The Optic 07 recipe now uses two templates for 60 repeated parts: 24,480 → 21,416 bytes in the same JSON formatting. Native Blender verified the same 96 meshes, world geometry, transforms, eight materials, and 118,856 triangles.
-- Expanded parts still obey your configured mesh triangle limits. Jobs do not overwrite existing files or modify input scenes. Recipes without templates still run.
-- Portable Windows x64 preview requires your installed Blender. Native Windows smoke results are recorded separately in the release package build information; Roblox Studio and your PC are not covered by the Blender tests.
+- Build asymmetric section lofts with an editable cage and live subdivision. Includes the Drift shell example and a real Blender same-camera geometry comparison, not a production mouse.
+- Windows can optionally remember the two explicitly selected Blender and workspace paths on this PC. No write on startup; moving a path doesn’t prevent launch; unchecking clears the local settings.
+- Render a bounded **Studio Draft** PNG from trusted local Blender geometry via **Run job…** or CLI using a render JSON. This adds automatic framing and studio lighting for the preview only. Existing scene cameras, renders and source files are not edited.
+- Native Linux Blender verified editable loft geometry and per-mesh GLB parity, along with old template and Wayfinder regressions and three real render jobs. Windows x64 compilation is a separate check; a candidate is not a native Windows Blender or Roblox Studio test.

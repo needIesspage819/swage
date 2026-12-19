@@ -26,7 +26,7 @@ import (
 var worker []byte
 
 const appName = "Swage"
-const appVersion = "0.1.4"
+const appVersion = "0.1.5"
 const resultPrefix = "BLENDER_AGENT_RESULT "
 const jobTimeout = 5 * time.Minute
 const maxCustomTriangles = 10_000_000 // Matches the bundled worker input bound.
@@ -37,6 +37,9 @@ type jobSpec struct {
 	Output        string `json:"output,omitempty"`
 	Preset        string `json:"preset,omitempty"`
 	TriangleLimit *int64 `json:"triangle_limit,omitempty"`
+	Width         *int   `json:"width,omitempty"`
+	Height        *int   `json:"height,omitempty"`
+	Samples       *int   `json:"samples,omitempty"`
 }
 
 // Budget auditing never simplifies a mesh. An omitted budget means the engine
@@ -152,6 +155,9 @@ func decodeJob(r io.Reader) (jobSpec, error) {
 	if d.Decode(&struct{}{}) != io.EOF {
 		return j, fmt.Errorf("expected a single JSON job object")
 	}
+	if j.Operation != "render" && (j.Width != nil || j.Height != nil || j.Samples != nil) {
+		return j, fmt.Errorf("width, height, and samples are render-only fields")
+	}
 	switch j.Operation {
 	case "demo":
 		if j.Input != "" {
@@ -167,8 +173,15 @@ func decodeJob(r io.Reader) (jobSpec, error) {
 		if err = checkJobPath(j.Input, ".blend"); err == nil {
 			err = checkJobPath(j.Output, ".glb")
 		}
+	case "render":
+		if j.Preset != "" || j.TriangleLimit != nil {
+			return j, fmt.Errorf("render does not use a triangle budget")
+		}
+		if err = checkJobPath(j.Input, ".blend"); err == nil {
+			err = checkJobPath(j.Output, ".png")
+		}
 	default:
-		err = fmt.Errorf("unsupported operation: use demo, inspect, export, or build")
+		err = fmt.Errorf("unsupported operation: use demo, inspect, export, build, or render")
 	}
 	return j, err
 }
@@ -322,6 +335,20 @@ func runJob(ctx context.Context, executable, path string, out io.Writer) (json.R
 	defer cancel()
 	cmd := exec.CommandContext(ctx, blender, blenderArgs(workerPath, job)...)
 	cmd.Dir = filepath.Dir(job)
+	if spec.Operation == "render" {
+		// The parent owns cleanup even if Blender is canceled or times out.
+		// Resolve only the verified job folder; the worker validates the final path.
+		root, e := filepath.EvalSymlinks(cmd.Dir)
+		if e != nil {
+			return nil, e
+		}
+		stage, e := os.MkdirTemp(root, ".swage-render-")
+		if e != nil {
+			return nil, fmt.Errorf("could not reserve render staging: %w", e)
+		}
+		defer func() { _ = os.RemoveAll(stage) }()
+		cmd.Env = append(cmd.Environ(), "SWAGE_RENDER_STAGE="+stage)
+	}
 	cmd.WaitDelay = 2 * time.Second
 	cmd.Stdout = log
 	cmd.Stderr = log
@@ -366,7 +393,7 @@ func checkResult(result json.RawMessage, operation string) error {
 
 func cli(args []string, stdout, stderr io.Writer) int {
 	usage := func(w io.Writer) {
-		fmt.Fprintf(w, "%s %s\n\nGUI: open the application and choose blender.exe and a project folder.\nCLI: run --blender ABSOLUTE_PATH --job ABSOLUTE_JSON\nOperations: demo, inspect, export, build. Jobs can only read or write inside the job file's folder.\nOptional JSON budget: preset=\"roblox\" or triangle_limit (1–10,000,000); omit both for no budget.\nOptional build templates: refer to a defined part with use; override only name, pos, and rotation.\n", appName, appVersion)
+		fmt.Fprintf(w, "%s %s\n\nGUI: open the application and choose blender.exe and a project folder.\nCLI: run --blender ABSOLUTE_PATH --job ABSOLUTE_JSON\nOperations: demo, inspect, export, build, render. Jobs can only read or write inside the job file's folder.\nOptional JSON budget: preset=\"roblox\" or triangle_limit (1–10,000,000); omit both for no budget.\nOptional build templates: refer to a defined part with use; override only name, pos, and rotation.\nRender: Studio Draft PNG from a trusted local .blend; optional width, height, and samples.\n", appName, appVersion)
 	}
 	if len(args) == 1 && (args[0] == "--version" || args[0] == "version") {
 		fmt.Fprintf(stdout, "%s %s\n", appName, appVersion)

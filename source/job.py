@@ -155,26 +155,35 @@ def parse_job():
     wanted = {"demo": {"operation", "output"},
               "inspect": {"operation", "input"},
               "export": {"operation", "input", "output"},
-              "build": {"operation", "output", "parts"}}
+              "build": {"operation", "output", "parts"},
+              "render": {"operation", "input", "output"}}
     if not isinstance(operation, str) or operation not in wanted:
-        raise ValueError("operation must be demo, inspect, export, or build")
-    fields = set(Job) - BUDGET_FIELDS
+        raise ValueError("operation must be demo, inspect, export, build, or render")
+    fields = set(Job) if operation == "render" else set(Job) - BUDGET_FIELDS
+    if operation == "render":
+        fields -= {"width", "height", "samples"}
+        if fields != wanted[operation]:
+            raise ValueError("render expects input .blend, output .png, and optional width, height, and samples")
     if operation == "build":
         fields.discard("templates")
     if fields != wanted[operation]:
         optional = ", templates" if operation == "build" else ""
         raise ValueError(f"{operation} expects {', '.join(sorted(wanted[operation]))}{optional} and an optional budget")
+    settings = render_settings(Job) if operation == "render" else None
     budget = parse_budget(Job)
     parts = validate_parts(expand_templates(Job["parts"], Job.get("templates", {}))) if operation == "build" else None
     root = job_path.parent
     source = safe_path(root, Job["input"], ".blend") if "input" in Job else None
-    output = safe_path(root, Job["output"],
-                       ".blend" if operation in {"demo", "build"} else ".glb", new=True) if "output" in Job else None
-    return operation, root, source, output, parts, budget
+    extension = ".blend" if operation in {"demo", "build"} else ".png" if operation == "render" else ".glb"
+    output = safe_path(root, Job["output"], extension, new=True) if "output" in Job else None
+    return operation, root, source, output, parts, budget, settings
 
 
 PART_RULES = {"box": {"size"}, "cylinder": {"radius", "depth"}, "sphere": {"radius"},
-              "lathe": {"profile", "closed"}}
+              "lathe": {"profile", "closed"}, "loft": {"sections"}}
+PART_OPTIONAL = {"lathe": {"segments", "smooth"},
+                 "loft": {"segments", "smooth", "subdivisions", "power"}}
+MAX_JOB_LOFT_TRIANGLES = 1_000_000
 COMMON_PART_KEYS = {"kind", "name", "pos", "rotation", "color", "bevel"}
 HEX_COLOR = re.compile(r"#[0-9a-fA-F]{6}\Z")
 
@@ -311,6 +320,99 @@ def make_lathe(part):
     return ob
 
 
+def loft_sections(data, tag):
+    sections, segments = data["sections"], data.get("segments", 16)
+    level, smooth = data.get("subdivisions", 1), data.get("smooth", True)
+    power = number(data.get("power", 2), 2, 5, f"{tag} loft power")
+    if type(segments) is not int or not 8 <= segments <= 48 or segments % 4:
+        raise ValueError(f"{tag} loft segments must be a multiple of 4 from 8 to 48")
+    if type(level) is not int or not 0 <= level <= 2:
+        raise ValueError(f"{tag} loft subdivisions must be an integer from 0 to 2")
+    if type(smooth) is not bool:
+        raise ValueError(f"{tag} loft smooth must be a boolean")
+    if not isinstance(sections, list) or not 2 <= len(sections) <= 24:
+        raise ValueError(f"{tag} loft requires 2 to 24 sections")
+    rings = []
+    for row in sections:
+        if not isinstance(row, list) or len(row) not in {3, 5}:
+            raise ValueError(f"{tag} loft section must be [z, rx, ry] or [z, rx, ry, cx, cy]")
+        z = number(row[0], -1000, 1000, f"{tag} loft z")
+        rx = number(row[1], .05, 500, f"{tag} loft x radius")
+        ry = number(row[2], .05, 500, f"{tag} loft y radius")
+        cx, cy = (number(v, -500, 500, f"{tag} loft center offset") for v in (row[3:] or [0, 0]))
+        if rings and z - rings[-1][0] < .001:
+            raise ValueError(f"{tag} loft section z must increase by at least .001")
+        rings.append((z, rx, ry, cx, cy))
+    faces = (len(rings) - 1) * segments + 2 * (segments // 4) ** 2
+    return {"sections": rings, "segments": segments, "subdivisions": level,
+            "smooth": smooth, "power": power, "loft_triangles": 2 * faces * 4 ** level}
+
+
+def make_loft(part):
+    """Make one closed quad cage. Section rings and cap grids share their vertices."""
+    segments, points = part["segments"], part["sections"]
+    steps = segments // 4
+    exponent = 2 / part["power"]
+    vertices, faces = [], []
+
+    def cross_section(point, theta, radius=1):
+        z, rx, ry, cx, cy = point
+        c, s = math.cos(theta), math.sin(theta)
+        c, s = (0 if abs(c) < 1e-12 else c), (0 if abs(s) < 1e-12 else s)
+        return (cx + rx * radius * math.copysign(abs(c) ** exponent, c),
+                cy + ry * radius * math.copysign(abs(s) ** exponent, s), z)
+
+    for i, point in enumerate(points):
+        first = i * segments
+        for j in range(segments):
+            vertices.append(cross_section(point, -math.pi / 4 + (2 * math.pi * j) / segments))
+            if i:
+                nj = (j + 1) % segments
+                faces.append((first - segments + j, first - segments + nj, first + nj, first + j))
+
+    def cap(point, first, reverse):
+        # Walk the grid boundary CCW from the same -45° corner as each section.
+        rim = ([(steps, j) for j in range(steps)] + [(steps - j, steps) for j in range(steps)] +
+               [(0, steps - j) for j in range(steps)] + [(j, 0) for j in range(steps)])
+        grid = {grid_cell: first + j for j, grid_cell in enumerate(rim)}
+        for y in range(1, steps):
+            for x in range(1, steps):
+                u, v = 2 * x / steps - 1, 2 * y / steps - 1
+                # Concentric square-to-round map keeps each perimeter vertex
+                # aligned with its ring, without an n-gon or a central pole fan.
+                if u == 0 and v == 0:
+                    r, theta = 0, 0
+                elif abs(u) >= abs(v):
+                    r, theta = u, (math.pi / 4) * v / u
+                else:
+                    r, theta = v, (math.pi / 2) - (math.pi / 4) * u / v
+                if r < 0:
+                    r, theta = -r, theta + math.pi
+                grid[x, y] = len(vertices)
+                vertices.append(cross_section(point, theta, r))
+        for y in range(steps):
+            for x in range(steps):
+                face = (grid[x, y], grid[x + 1, y], grid[x + 1, y + 1], grid[x, y + 1])
+                faces.append(face[::-1] if reverse else face)
+
+    cap(points[0], 0, True)
+    cap(points[-1], (len(points) - 1) * segments, False)
+    mesh = bpy.data.meshes.new(part["name"] + " section cage")
+    mesh.from_pydata(vertices, (), faces)
+    if mesh.validate(verbose=False):
+        raise ValueError(f"{part['name']!r} did not produce a valid loft cage")
+    mesh.update()
+    for poly in mesh.polygons:
+        poly.use_smooth = part["smooth"]
+    ob = bpy.data.objects.new(part["name"], mesh)
+    bpy.context.collection.objects.link(ob)
+    ob.location = part["pos"]
+    if part["subdivisions"]:
+        mod = ob.modifiers.new("Editable section smoothing", "SUBSURF")
+        mod.levels = mod.render_levels = part["subdivisions"]
+    return ob
+
+
 def validate_parts(data):
     if not isinstance(data, list) or not 1 <= len(data) <= 128:
         raise ValueError("parts must contain 1 to 128 primitive objects")
@@ -321,10 +423,11 @@ def validate_parts(data):
             raise ValueError(f"{tag} must be an object")
         kind = item.get("kind")
         rule = PART_RULES.get(kind) if isinstance(kind, str) else None
-        mode_keys = {"segments", "smooth"} if kind == "lathe" else set()
+        mode_keys = PART_OPTIONAL.get(kind, set()) if rule else set()
         if rule is None or not rule <= item.keys() or item.keys() - COMMON_PART_KEYS - rule - mode_keys:
-            raise ValueError(f"{tag} requires kind box (size), cylinder (radius, depth), sphere (radius) or lathe (profile, closed), plus valid optional fields")
-        if kind in {"sphere", "lathe"} and "bevel" in item:
+            raise ValueError(f"{tag} requires kind box (size), cylinder (radius, depth), sphere (radius),"
+                             " lathe (profile, closed), or loft (sections), plus valid optional fields")
+        if kind in {"sphere", "lathe", "loft"} and "bevel" in item:
             raise ValueError(f"{tag} {kind} does not accept bevel")
         part_name = item.get("name", f"{kind.title()} {index:02d}")
         if (not isinstance(part_name, str) or not part_name.strip()
@@ -340,8 +443,8 @@ def validate_parts(data):
                 "pos": vector3(item.get("pos", [0, 0, 0]), -10000, 10000, f"{tag} pos"),
                 "rotation": tuple(math.radians(v) for v in vector3(item.get("rotation", [0, 0, 0]),
                                   -3600, 3600, f"{tag} rotation"))}
-        if kind == "lathe":
-            part.update(lathe_profile(item, tag))
+        if kind in {"lathe", "loft"}:
+            part.update(lathe_profile(item, tag) if kind == "lathe" else loft_sections(item, tag))
             part["bevel"] = 0
             parts.append(part)
             continue
@@ -357,6 +460,9 @@ def validate_parts(data):
                 bevel_max = 0
         part["bevel"] = number(item.get("bevel", 0), 0, bevel_max, f"{tag} bevel")
         parts.append(part)
+    if sum(p.get("loft_triangles", 0) for p in parts) > MAX_JOB_LOFT_TRIANGLES:
+        raise ValueError("expanded lofts exceed the 1,000,000-triangle job safety ceiling;"
+                         " use fewer sections, segments or subdivisions")
     return parts
 
 
@@ -409,7 +515,12 @@ def build_geometry(parts, label):
                                               location=p["pos"])
         elif p["kind"] == "sphere":
             bpy.ops.mesh.primitive_uv_sphere_add(segments=16, ring_count=8, radius=p["radius"], location=p["pos"])
-        ob = make_lathe(p) if p["kind"] == "lathe" else bpy.context.object
+        if p["kind"] == "lathe":
+            ob = make_lathe(p)
+        elif p["kind"] == "loft":
+            ob = make_loft(p)
+        else:
+            ob = bpy.context.object
         ob.name = p["name"]
         ob.rotation_euler = p["rotation"]
         color = p["color"]
@@ -625,6 +736,150 @@ def gltf_geometry_mode():
     return False, "base_geometry_no_modifiers_to_bake"
 
 
+def render_settings(job):
+    width, height, samples = (job.get("width", 640), job.get("height", 480), job.get("samples", 24))
+    for name, value, low, high in (("width", width, 128, 1600), ("height", height, 128, 1600),
+                                    ("samples", samples, 8, 64)):
+        if type(value) is not int or not low <= value <= high:
+            raise ValueError(f"render {name} must be an integer from {low} to {high}")
+    if width * height > 1_600_000:
+        raise ValueError("render is limited to 1,600,000 pixels")
+    return width, height, samples
+
+
+def studio_render(root, output, width, height, samples):
+    staging_path = os.environ.get("SWAGE_RENDER_STAGE")
+    if not staging_path:
+        raise ValueError("render requires the Swage launcher to own the temporary output")
+    stage_root = Path(staging_path)
+    if (not stage_root.name.startswith(".swage-render-") or stage_root.parent != root
+            or stage_root.is_symlink() or stage_root.resolve(strict=True) != stage_root
+            or not stage_root.is_dir()):
+        raise ValueError("render staging directory was not reserved in this workspace")
+    stage = stage_root / "preview.png"
+    stage.open("xb").close()
+
+    scene = bpy.context.scene
+    layer = bpy.context.view_layer
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    bounds = []
+    for obj in layer.objects:
+        if obj.hide_render or not obj.visible_get(view_layer=layer):
+            obj.hide_render = True
+            continue
+        if obj.instance_type != "NONE" or obj.type not in {"MESH", "LIGHT", "CAMERA", "EMPTY", "ARMATURE", "LATTICE"}:
+            raise ValueError("Studio Draft needs visible meshes, not text, volumes or instances; use a mesh-only copy")
+        if obj.type == "LIGHT":
+            obj.hide_render = True
+        if obj.type == "MESH":
+            model = obj.evaluated_get(depsgraph)
+            if len(model.data.vertices):
+                bounds.extend(model.matrix_world @ Vector(point) for point in model.bound_box)
+    if not bounds or not all(math.isfinite(v) for point in bounds for v in point):
+        raise ValueError("no visible meshes with finite bounds for Studio Draft")
+    low = Vector(tuple(min(v[i] for v in bounds) for i in range(3)))
+    high = Vector(tuple(max(v[i] for v in bounds) for i in range(3)))
+    size = max(high - low)
+    if not 0.001 <= size <= 20_000:
+        raise ValueError("Studio Draft needs visible bounds between 0.001 and 20,000 Blender units")
+    origin = (low + high) * .5
+    for other in scene.view_layers:
+        other.use = other == layer
+
+    rig = bpy.data.collections.new("Swage Studio Draft (render only)")
+    scene.collection.children.link(rig)
+    def place(data, name, pos, target):
+        obj = bpy.data.objects.new(name, data)
+        rig.objects.link(obj)
+        obj.location = pos
+        obj.rotation_euler = (target - pos).to_track_quat("-Z", "Y").to_euler()
+        return obj
+
+    direction = Vector((1.20, -2.0, .90)).normalized()
+    view = (-direction).to_track_quat("-Z", "Y")
+    right, up = (view @ Vector(axis) for axis in ((1, 0, 0), (0, 1, 0)))
+    x = [(v - origin).dot(right) for v in bounds]
+    y = [(v - origin).dot(up) for v in bounds]
+    target = origin + right * (max(x) + min(x)) / 2 + up * (max(y) + min(y)) / 2
+    camera = bpy.data.cameras.new("Product camera")
+    camera.type, camera.sensor_fit = "ORTHO", "HORIZONTAL"
+    camera.ortho_scale = max(max(x) - min(x), (max(y) - min(y)) * width / height) * 1.14
+    camera.clip_start, camera.clip_end = max(.00001, size * .001), max(1.0, size * 40)
+    scene.camera = place(camera, "Product camera", target + direction * (size * 3.5), target)
+    for marker in scene.timeline_markers:
+        marker.camera = None
+
+    floor = bpy.data.meshes.new("Seamless sweep")
+    d = size * 40
+    z = low.z - size * .0005
+    floor.from_pydata([(origin.x + x, origin.y + y, z) for x, y in ((-d, -d), (d, -d), (d, d), (-d, d))],
+                     [], [(0, 1, 2, 3)])
+    floor.update()
+    rig.objects.link(bpy.data.objects.new("Seamless sweep", floor))
+    material = bpy.data.materials.new("Neutral slate sweep")
+    material.use_nodes = True
+    shader = material.node_tree.nodes.get("Principled BSDF")
+    shader.inputs["Base Color"].default_value = (.031, .041, .058, 1)
+    shader.inputs["Roughness"].default_value = .59
+    floor.materials.append(material)
+    scene.world = bpy.data.worlds.new("Neutral surround")
+    scene.world.use_nodes = True
+    sky = scene.world.node_tree.nodes.get("Background")
+    sky.inputs["Color"].default_value = (.41, .45, .53, 1)
+    sky.inputs["Strength"].default_value = .17
+
+    def panel(name, offset, power, wide, tall, color):
+        light = bpy.data.lights.new(name, "AREA")
+        light.shape, light.size, light.size_y = "RECTANGLE", size * wide, size * tall
+        light.energy, light.color = power * size ** 2, color
+        place(light, name, origin + size * Vector(offset), origin)
+    panel("Warm softbox", (-.85, -1.25, 1.8), 133, 1.25, 1.55, (1.0, .87, .77))
+    panel("Cool fill strip", (1.65, -.7, .88), 55, .52, 1.44, (.73, .86, 1.0))
+    panel("Wide edge light", (.35, 1.38, 1.35), 151, 1.48, .58, (.77, .91, 1.0))
+
+    render = scene.render
+    render.engine = "CYCLES"
+    render.resolution_x, render.resolution_y, render.resolution_percentage = width, height, 100
+    render.pixel_aspect_x = render.pixel_aspect_y = 1.0
+    render.use_border = render.use_crop_to_border = render.use_multiview = False
+    render.use_compositing = render.use_sequencer = render.use_render_cache = False
+    render.use_simplify = render.use_stamp = render.use_freestyle = False
+    render.threads_mode, render.threads = "FIXED", min(8, max(1, (os.cpu_count() or 2) - 1))
+    render.use_file_extension = render.film_transparent = False
+    render.image_settings.file_format, render.image_settings.color_mode = "PNG", "RGB"
+    render.image_settings.color_depth = "8"
+    scene.view_settings.view_transform = "AgX"
+    scene.view_settings.look = "AgX - Medium High Contrast"
+    scene.view_settings.exposure, scene.view_settings.gamma = .16, 1.0
+    scene.cycles.device, scene.cycles.samples = "CPU", samples
+    scene.cycles.use_adaptive_sampling, scene.cycles.adaptive_threshold = True, .035
+    scene.cycles.adaptive_min_samples = min(12, samples)
+    scene.cycles.use_denoising = False
+    scene.cycles.use_layer_samples = "IGNORE"
+    scene.cycles.seed, scene.cycles.sample_clamp_indirect = 0, 3.0
+    scene.cycles.time_limit, scene.cycles.max_bounces = 120, 6
+    # Save only one named result. Never run the authored compositor or save the .blend.
+    if bpy.ops.render.render(write_still=False) != {"FINISHED"}:
+        raise RuntimeError("Blender did not complete Studio Draft")
+    image = bpy.data.images.get("Render Result")
+    if image is None:
+        raise RuntimeError("Blender did not return a still image")
+    image.save_render(filepath=str(stage), scene=scene)
+    with stage.open("rb") as file:
+        data = file.read(24)
+    if (len(data) != 24 or data[:16] != b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
+            or struct.unpack(">II", data[16:24]) != (width, height) or stage.stat().st_size <= 80):
+        raise RuntimeError("Blender did not return a complete PNG with the requested size")
+    if os.name == "nt":
+        os.rename(stage, output)  # Windows refuses an existing final name.
+    else:
+        os.link(stage, output)  # Same-filesystem no-replace publish.
+    return {"output": output.relative_to(root).as_posix(), "size": output.stat().st_size,
+            "render": {"mode": "studio_draft", "engine": "CYCLES", "device": "CPU",
+                       "width": width, "height": height, "samples_cap": samples,
+                       "time_limit_seconds": 120, "denoising": False}}
+
+
 def stage_output(output, operation, budget_report, apply_export_modifiers=False):
     # Blender may write its output unconditionally. Give it only our new,
     # exclusive stage name; the final name is reserved atomically at publish.
@@ -659,7 +914,7 @@ def stage_output(output, operation, budget_report, apply_export_modifiers=False)
 def main():
     if not bpy.app.background:
         raise RuntimeError("run Blender in background mode")
-    operation, root, source, output, parts, budget = parse_job()
+    operation, root, source, output, parts, budget, settings = parse_job()
     bpy.context.preferences.filepaths.use_scripts_auto_execute = False
     result = {"ok": True, "operation": operation}
     if operation == "demo":
@@ -679,6 +934,8 @@ def main():
             raise BudgetExceeded(budget_report)
     if operation == "inspect":
         result.update(summary)
+    elif operation == "render":
+        result.update(studio_render(root, output, *settings))
     else:
         apply_export_modifiers = False
         if operation == "export":

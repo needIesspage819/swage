@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestDecodeJob(t *testing.T) {
@@ -19,6 +20,8 @@ func TestDecodeJob(t *testing.T) {
 		`{"operation":"inspect","input":"My Scene/final.blend"}`,
 		`{"operation":"export","input":"My Scene/final.blend","output":"Models/final.GLB"}`,
 		`{"operation":"build","output":"Build.blend","parts":[{"kind":"box","size":[1,1,1]}]}`,
+		`{"operation":"render","input":"My Scene/final.blend","output":"Views/final.PNG","width":800,"height":600,"samples":32}`,
+		`{"operation":"render","input":"My Scene/final.blend","output":"Views/default.png"}`,
 	}
 	for _, s := range valid {
 		if _, err := decodeJob(strings.NewReader(s)); err != nil {
@@ -36,6 +39,11 @@ func TestDecodeJob(t *testing.T) {
 		`{"operation":"demo","output":"scene.blend","python":"anything"}`,
 		`{"operation":"demo","output":"scene.blend"} {}`,
 		`{"operation":"build","output":"outside.glb","parts":[]}`,
+		`{"operation":"render","input":"../external.blend","output":"View.png"}`,
+		`{"operation":"render","input":"Scene.blend","output":"View.jpg"}`,
+		`{"operation":"render","input":"Scene.blend","output":"View.png","samples":2.5}`,
+		`{"operation":"render","input":"Scene.blend","output":"View.png","preset":"roblox"}`,
+		`{"operation":"inspect","input":"Scene.blend","samples":32}`,
 		`[]`, `null`, `{`,
 	}
 	for _, s := range invalid {
@@ -133,7 +141,7 @@ func TestTemplateRecipePassThrough(t *testing.T) {
 	}
 	var stdout, stderr bytes.Buffer
 	if code := cli([]string{"help"}, &stdout, &stderr); code != 0 ||
-		!strings.HasPrefix(stdout.String(), "Swage 0.1.4") ||
+		!strings.HasPrefix(stdout.String(), appName+" "+appVersion+"\n") ||
 		!strings.Contains(stdout.String(), "Optional build templates") || stderr.Len() != 0 {
 		t.Fatalf("help metadata incorrect: %d %s %s", code, stdout.String(), stderr.String())
 	}
@@ -225,5 +233,58 @@ printf 'BLENDER_AGENT_RESULT {"ok":true,"operation":"demo"}\n'
 				t.Fatalf("wanted %q: result %s; err %v + %q", tc.want, res, err, log.String())
 			}
 		})
+	}
+}
+
+// Blender is killed while it owns a partial stage file. The launcher must
+// remove only its private staging and leave the source and final path alone.
+func TestRenderCancellationCleansOwnedStage(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake Blender fixture uses a local POSIX shell")
+	}
+	work := t.TempDir()
+	recipe := filepath.Join(work, "render.json")
+	source := filepath.Join(work, "Source.blend")
+	blender := filepath.Join(work, "blender")
+	const fixture = `#!/bin/sh
+set -eu
+test -d "$SWAGE_RENDER_STAGE"
+printf partial > "$SWAGE_RENDER_STAGE/preview.png"
+exec sleep 30
+`
+	for file, payload := range map[string]string{
+		recipe:  `{"operation":"render","input":"Source.blend","output":"Latest.png"}`,
+		source:  "trusted local mock scene",
+		blender: fixture,
+	} {
+		if err := os.WriteFile(file, []byte(payload), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { _, err := runJob(ctx, blender, recipe, nil); done <- err }()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		if hits, _ := filepath.Glob(filepath.Join(work, ".swage-render-*", "preview.png")); len(hits) == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			cancel()
+			t.Fatalf("worker never wrote partial staging: %v", <-done)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	if err := <-done; err != context.Canceled {
+		t.Fatalf("expected cancellation, got %v", err)
+	}
+	if files, err := os.ReadDir(work); err != nil || len(files) != 3 {
+		t.Fatalf("staging was not isolated and cleaned: %v %v", files, err)
+	}
+	got, err := os.ReadFile(source)
+	if err != nil || string(got) != "trusted local mock scene" {
+		t.Fatalf("source touched: %q %v", got, err)
 	}
 }

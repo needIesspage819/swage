@@ -114,7 +114,7 @@ def main():
     assert hashlib.sha256(dump(expanded, sort=True).encode()).hexdigest() == EXPECTED_EXPANDED
     assert len(compact_bytes) == 21416
     assert len(templates) == 2 and sum("use" in o for o in template_job["parts"]) == 60
-    assert capture([exe, "--version"]).strip() == "Swage 0.1.4"
+    assert capture([exe, "--version"]).strip() == "Swage 0.1.5"
 
     with tempfile.TemporaryDirectory(prefix="swage templates ") as directory:
         root = Path(directory)

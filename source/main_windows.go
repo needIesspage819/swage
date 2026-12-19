@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -94,6 +95,10 @@ const (
 	idCancel           = 108
 	idJob              = 109
 	idBudget           = 110
+	idRemember         = 111
+	bsAutoCheckbox     = 0x0003
+	bmGetCheck         = 0x00F0
+	bmSetCheck         = 0x00F1
 	cbsDropdownList    = 0x0003
 	esNumber           = 0x2000
 	cbAddString        = 0x0143
@@ -178,7 +183,7 @@ type controls struct {
 	blenderPath, workspacePath, projectPath                                                    uintptr
 	browseBlender, browseWorkspace, browseProject                                              uintptr
 	demo, inspect, export, open, job, cancel                                                   uintptr
-	budgetLabel, budgetChoice, budgetNumber, budgetNote                                        uintptr
+	budgetLabel, budgetChoice, budgetNumber, budgetNote, remember                              uintptr
 }
 type finished struct {
 	result json.RawMessage
@@ -210,11 +215,188 @@ type application struct {
 	font, headingFont, logFont  uintptr
 	c                           controls
 	blender, workspace, project string
+	remember                    bool
 	cancel                      context.CancelFunc
 	live                        *workLog
 	resultMu                    sync.Mutex
 	result                      *finished
 }
+
+// Local preferences: just two explicit selection paths. Unlike job artifacts,
+// this belongs to Swage under LOCALAPPDATA and is written only after opt-in.
+type deskSettings struct {
+	Version   int    `json:"version"`
+	Blender   string `json:"blender,omitempty"`
+	Workspace string `json:"workspace,omitempty"`
+}
+
+const deskSettingsLimit = 8 * 1024
+
+func validWorkspace(path string) (string, error) {
+	if !filepath.IsAbs(path) {
+		return "", fmt.Errorf("Choose an absolute workspace folder")
+	}
+	p := filepath.Clean(path)
+	info, err := os.Stat(p)
+	if err != nil {
+		return "", err
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("Workspace is not a folder")
+	}
+	return p, nil
+}
+
+func checkedSettingsPath(localAppData string, create bool) (string, error) {
+	root, err := validWorkspace(localAppData)
+	if err != nil {
+		return "", err
+	}
+	dir := filepath.Join(root, "Swage")
+	info, err := os.Lstat(dir)
+	if os.IsNotExist(err) && create {
+		if err = os.Mkdir(dir, 0700); err != nil && !os.IsExist(err) {
+			return "", err
+		}
+		info, err = os.Lstat(dir)
+	}
+	if err != nil {
+		return "", err
+	}
+	if !info.IsDir() || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+		return "", fmt.Errorf("Swage settings folder is not an ordinary directory")
+	}
+	canonicalRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return "", err
+	}
+	canonicalDir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return "", err
+	}
+	if !strings.EqualFold(filepath.Join(canonicalRoot, "Swage"), canonicalDir) {
+		return "", fmt.Errorf("Swage settings folder redirects elsewhere")
+	}
+	return filepath.Join(canonicalDir, "desktop-settings.json"), nil
+}
+
+func readDeskSettings(localAppData string) (deskSettings, bool) {
+	var saved deskSettings
+	path, err := checkedSettingsPath(localAppData, false)
+	if err != nil {
+		return saved, false
+	}
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > deskSettingsLimit {
+		return saved, false
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return saved, false
+	}
+	defer f.Close()
+	current, err := f.Stat()
+	if err != nil || !os.SameFile(info, current) {
+		return saved, false
+	}
+	b, err := io.ReadAll(io.LimitReader(f, deskSettingsLimit+1))
+	if err != nil || len(b) > deskSettingsLimit || json.Unmarshal(b, &saved) != nil || saved.Version != 1 {
+		return deskSettings{}, false
+	}
+	if p, err := blenderExecutable(saved.Blender); err != nil {
+		saved.Blender = ""
+	} else {
+		saved.Blender = p
+	}
+	if p, err := validWorkspace(saved.Workspace); err != nil {
+		saved.Workspace = ""
+	} else {
+		saved.Workspace = p
+	}
+	return saved, true
+}
+
+func saveDeskSettings(localAppData string, saved deskSettings) error {
+	saved.Version = 1
+	if p, err := blenderExecutable(saved.Blender); err != nil {
+		saved.Blender = ""
+	} else {
+		saved.Blender = p
+	}
+	if p, err := validWorkspace(saved.Workspace); err != nil {
+		saved.Workspace = ""
+	} else {
+		saved.Workspace = p
+	}
+	if saved.Blender == "" && saved.Workspace == "" {
+		return nil
+	}
+	data, err := json.Marshal(saved)
+	if err != nil {
+		return err
+	}
+	if len(data) > deskSettingsLimit {
+		return fmt.Errorf("Saved paths are too long")
+	}
+	path, err := checkedSettingsPath(localAppData, true)
+	if err != nil {
+		return err
+	}
+	if info, e := os.Lstat(path); e == nil && !info.Mode().IsRegular() {
+		return fmt.Errorf("Existing Swage settings are not an ordinary file")
+	} else if e != nil && !os.IsNotExist(e) {
+		return e
+	}
+	f, err := os.CreateTemp(filepath.Dir(path), ".settings-*.tmp")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(f.Name()) }()
+	if _, err = f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err = f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), path)
+}
+
+func clearDeskSettings(localAppData string) error {
+	path, err := checkedSettingsPath(localAppData, false)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	info, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("Swage settings are not an ordinary file")
+	}
+	if err = os.Remove(path); os.IsNotExist(err) {
+		return nil
+	}
+	return err
+}
+
+func applyDeskSettings(blender, workspace string, saved deskSettings) (string, string) {
+	if blender == "" {
+		blender = saved.Blender
+	}
+	if workspace == "" {
+		workspace = saved.Workspace
+	}
+	return blender, workspace
+}
+
+// End of local preferences.
 
 var a application
 var callback = syscall.NewCallback(windowProc)
@@ -261,6 +443,7 @@ func (g *application) init() {
 	c.budgetNumber = g.add(wsExClientEdge, "EDIT", "", wsTabStop|esAutoHScroll|esNumber, 0)
 	pSendMessage.Call(c.budgetNumber, 0x00C5, 8, 0)
 	c.budgetNote = g.add(0, "STATIC", "Quick actions only", 0, 0)
+	c.remember = g.add(0, "BUTTON", "Remember Blender and workspace on this PC", wsTabStop|bsAutoCheckbox, idRemember)
 	c.job = g.add(0, "BUTTON", "Run job…", wsTabStop, idJob)
 	c.inspect = g.add(0, "BUTTON", "Inspect project", wsTabStop, idInspect)
 	c.export = g.add(0, "BUTTON", "Export GLB", wsTabStop, idExport)
@@ -275,6 +458,7 @@ func (g *application) init() {
 	}
 	c.status = g.add(0, "STATIC", "Ready", 0, 0)
 	c.footer = g.add(0, "STATIC", "Local commands only. Embedded scripts in .blend files are disabled.", 0, 0)
+	g.restoreDeskSettings()
 	g.updateButtons()
 	g.layout()
 }
@@ -300,14 +484,15 @@ func (g *application) layout() {
 	move(c.budgetChoice, m+labelWidth, s(203), s(245), s(125))
 	move(c.budgetNumber, m+labelWidth+s(255), s(203), s(101), s(28))
 	move(c.budgetNote, m+labelWidth+s(367), s(207), right-m-labelWidth-s(367), s(24))
+	move(c.remember, m, s(241), right-m, s(23))
 	x := m
 	for i, btn := range []uintptr{c.job, c.inspect, c.export, c.open, c.demo, c.cancel} {
 		size := []int{96, 109, 94, 113, 105, 67}[i]
-		move(btn, x, s(247), s(size), s(32))
+		move(btn, x, s(273), s(size), s(32))
 		x += s(size + 6)
 	}
-	move(c.logLabel, m, s(300), right-m, s(24))
-	move(c.log, m, s(325), right-m, int(b.b)-s(384))
+	move(c.logLabel, m, s(326), right-m, s(24))
+	move(c.log, m, s(351), right-m, int(b.b)-s(410))
 	move(c.status, m, int(b.b)-s(52), right-m, s(24))
 	move(c.footer, m, int(b.b)-s(27), right-m, s(20))
 }
@@ -325,8 +510,54 @@ func (g *application) updateButtons() {
 	buttonEnabled(c.job, !busy && g.blender != "" && g.workspace != "")
 	buttonEnabled(c.cancel, busy)
 	buttonEnabled(c.budgetChoice, !busy)
+	buttonEnabled(c.remember, !busy && filepath.IsAbs(os.Getenv("LOCALAPPDATA")))
 	buttonEnabled(c.budgetNumber, !busy && g.budgetMode() == 2)
 }
+func (g *application) restoreDeskSettings() {
+	saved, ok := readDeskSettings(os.Getenv("LOCALAPPDATA"))
+	if !ok {
+		return
+	}
+	g.remember = true
+	g.blender, g.workspace = applyDeskSettings(g.blender, g.workspace, saved)
+	pSendMessage.Call(g.c.remember, bmSetCheck, 1, 0)
+	if g.blender != "" {
+		text(g.c.blenderPath, g.blender)
+	}
+	if g.workspace != "" {
+		text(g.c.workspacePath, g.workspace)
+	}
+	if g.blender != "" && g.workspace != "" {
+		text(g.c.log, "Blender and workspace restored. Choose a project or run a job.")
+	}
+}
+func (g *application) storeDeskSettings() error {
+	return saveDeskSettings(os.Getenv("LOCALAPPDATA"), deskSettings{Blender: g.blender, Workspace: g.workspace})
+}
+func (g *application) toggleRemember() {
+	if g.cancel != nil {
+		return
+	}
+	check, _, _ := pSendMessage.Call(g.c.remember, bmGetCheck, 0, 0)
+	if check == 1 {
+		if err := g.storeDeskSettings(); err != nil {
+			pSendMessage.Call(g.c.remember, bmSetCheck, 0, 0)
+			g.fail(fmt.Errorf("Could not save local settings: %w", err))
+			return
+		}
+		g.remember = true
+		text(g.c.status, "Remembering selected paths on this PC.")
+		return
+	}
+	if err := clearDeskSettings(os.Getenv("LOCALAPPDATA")); err != nil {
+		pSendMessage.Call(g.c.remember, bmSetCheck, 1, 0)
+		g.fail(fmt.Errorf("Could not clear local settings: %w", err))
+		return
+	}
+	g.remember = false
+	text(g.c.status, "Local paths will not be remembered.")
+}
+
 func (g *application) budgetMode() int {
 	mode, _, _ := pSendMessage.Call(g.c.budgetChoice, cbGetCurSel, 0, 0)
 	return int(mode)
@@ -340,6 +571,7 @@ func (g *application) pick(id int) {
 	if g.cancel != nil {
 		return
 	}
+	pathChanged := false
 	switch id {
 	case idBlender:
 		hint := ""
@@ -352,16 +584,19 @@ func (g *application) pick(id int) {
 				g.fail(err)
 				return
 			}
+			pathChanged = g.blender != b
 			g.blender = b
 			text(g.c.blenderPath, b)
 		}
 	case idWorkspace:
 		folder := chooseFolder(g.hwnd)
 		if folder != "" {
-			if !filepath.IsAbs(folder) {
-				g.fail(fmt.Errorf("Choose a local filesystem folder"))
+			folder, err := validWorkspace(folder)
+			if err != nil {
+				g.fail(err)
 				return
 			}
+			pathChanged = g.workspace != folder
 			g.workspace = folder
 			text(g.c.workspacePath, folder)
 			if g.project != "" {
@@ -385,6 +620,11 @@ func (g *application) pick(id int) {
 		}
 	}
 	text(g.c.status, "Ready")
+	if g.remember && pathChanged {
+		if err := g.storeDeskSettings(); err != nil {
+			g.fail(fmt.Errorf("Selected path usable, but local settings were not updated: %w", err))
+		}
+	}
 	g.updateButtons()
 }
 
@@ -605,7 +845,7 @@ func windowProc(h uintptr, m uint32, wparam, lparam uintptr) uintptr {
 	case wmGetMinMax:
 		k := (*minmax)(unsafe.Pointer(lparam))
 		k.minTrack.x = int32(a.sc(660))
-		k.minTrack.y = int32(a.sc(540))
+		k.minTrack.y = int32(a.sc(566))
 		return 0
 	case wmSize:
 		if a.c.title != 0 {
@@ -614,6 +854,12 @@ func windowProc(h uintptr, m uint32, wparam, lparam uintptr) uintptr {
 		return 0
 	case wmCommand:
 		id := int(wparam & 0xFFFF)
+		if id == idRemember {
+			if wparam>>16 == 0 {
+				a.toggleRemember()
+			}
+			return 0
+		}
 		if id == idBudget {
 			if wparam>>16 == cbnSelChange {
 				a.updateButtons()
@@ -698,7 +944,7 @@ func main() {
 			a.dpi = int(d)
 		}
 	}
-	pSetWindowPos.Call(h, 0, 0, 0, uintptr(a.sc(820)), uintptr(a.sc(666)), 0x0002|0x0004)
+	pSetWindowPos.Call(h, 0, 0, 0, uintptr(a.sc(820)), uintptr(a.sc(692)), 0x0002|0x0004)
 	a.init()
 	pShowWindow.Call(h, 1)
 	pUpdateWindow.Call(h)
