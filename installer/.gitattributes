@@ -1,0 +1,2 @@
+# Keep source bytes stable for the checked manifest on Windows checkouts.
+* text eol=lf

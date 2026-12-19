@@ -1,0 +1,172 @@
+name: Swage Studio foreground Windows QA
+
+'on':
+  push:
+    branches:
+      - 'studio-qa/v0.1.0'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: swage-studio-windows-v0-1-0
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: pwsh
+
+jobs:
+  foreground-windows:
+    if: github.repository_id == '1503630034' && github.event_name == 'push' && github.ref == 'refs/heads/studio-qa/v0.1.0'
+    runs-on: windows-2022
+    timeout-minutes: 26
+    env:
+      RELEASE_VERSION: '0.1.0'
+      LEGACY_SHA256: '88844c871be5f15f944c39a6a277499d920f5c5a2754571f0a968d618be57644'
+      EXTENSION_SHA256: 'e53904b79c14c3b4b8e6d37c6dbe8ab9bcc8f615db3c4313e23747990fe56d94'
+      WINDOW_PROBE_SHA256: '9ca6eeb235552f5ad0c5bad8a85ed218f26365138c898372a0cd5e55142d148b'
+      WINDOW_JOB_SHA256: '291ab281d7f3cb2a3330b7ddd93697037d34a88459131ee7a462218f1d6e7a4e'
+      GOTOOLCHAIN: local
+      GOPROXY: 'off'
+      GOWORK: 'off'
+      CGO_ENABLED: '0'
+
+    steps:
+      - name: Check out exact guarded revision
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
+      - name: Select pinned Go without dependency cache
+        uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5
+        with:
+          go-version: '1.27.5'
+          check-latest: false
+          cache: false
+
+      - name: Verify inputs and build editor-only setup
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((git rev-parse HEAD) -cne $env:GITHUB_SHA) { throw 'Unexpected checkout commit' }
+          $goEnv = @(go env GOOS GOARCH GOVERSION)
+          if (($goEnv -join '/') -cne 'windows/amd64/go1.27.5') { throw "Unexpected Go: $goEnv" }
+          python -c 'import sys; assert sys.version_info >= (3,11), sys.version'
+          $src = Join-Path $env:GITHUB_WORKSPACE 'installer'
+          $inputs = Join-Path $env:GITHUB_WORKSPACE 'studio-release-input'
+          $candidate = Join-Path $env:RUNNER_TEMP 'swage-studio-gate'
+          if (Test-Path -LiteralPath $candidate) { throw 'Expected a fresh runner scratch folder' }
+          New-Item -Path $candidate -ItemType Directory | Out-Null
+          function RequireHash([string]$Path, [string]$Expected) {
+            if ($Expected -cnotmatch '^[0-9a-f]{64}$' -or
+                (Get-FileHash -Algorithm SHA256 -LiteralPath $Path).Hash.ToLowerInvariant() -cne $Expected) {
+              throw "Wrong checksum: $Path"
+            }
+          }
+          $manifest = Get-Content -LiteralPath (Join-Path $src 'EXACT-BUILD-INPUTS.json') -Raw | ConvertFrom-Json -AsHashtable
+          if ($manifest.release_version -cne $env:RELEASE_VERSION -or
+              $manifest.legacy_sha256 -cne $env:LEGACY_SHA256 -or
+              $manifest.extension_sha256 -cne $env:EXTENSION_SHA256) { throw 'Unexpected installer manifest' }
+          foreach ($name in $manifest.sources.Keys) { RequireHash (Join-Path $src $name) $manifest.sources[$name] }
+          $legacy = Join-Path $inputs 'swage_studio.zip'
+          $extension = Join-Path $inputs 'swage_studio-0.1.0.zip'
+          RequireHash $legacy $env:LEGACY_SHA256
+          RequireHash $extension $env:EXTENSION_SHA256
+          RequireHash (Join-Path $inputs 'live_window.py') $env:WINDOW_PROBE_SHA256
+          RequireHash (Join-Path $inputs 'desk-prop.swage-job.json') $env:WINDOW_JOB_SHA256
+          # Use the compiler supplied by the Windows image. Do not fetch or guess a replacement.
+          $iscc = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Inno Setup 6\ISCC.exe'
+          if (-not (Test-Path -LiteralPath $iscc -PathType Leaf)) { throw 'The hosted image lacks the pinned Inno Setup compiler' }
+          $isccItem = Get-Item -LiteralPath $iscc
+          if ($isccItem.VersionInfo.FileVersion -notmatch '^6\.7\.1(?:\.|$| )') {
+            throw "Unexpected Inno Setup compiler version: $($isccItem.VersionInfo.FileVersion)"
+          }
+          $launcher = Join-Path $candidate 'SwageStudio.exe'
+          Push-Location (Join-Path $src 'launcher')
+          try {
+            go test ./...
+            go build -mod=readonly -trimpath -buildvcs=false -ldflags '-s -w -H=windowsgui' -o $launcher .
+          } finally { Pop-Location }
+          $launcherHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $launcher).Hash.ToLowerInvariant()
+          $output = Join-Path $candidate 'build'
+          & (Join-Path $src 'build-setup.ps1') -Version $env:RELEASE_VERSION -ISCC $iscc -Launcher $launcher -LauncherSHA256 $launcherHash -Addon $legacy -AddonSHA256 $env:LEGACY_SHA256 -Extension $extension -ExtensionSHA256 $env:EXTENSION_SHA256 -Output $output | Out-Host
+          $setup = Join-Path $output "Swage-Studio-$env:RELEASE_VERSION-Windows-x64-Setup.exe"
+          $setupHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $setup).Hash.ToLowerInvariant()
+          $installerReceipt = (Get-Content -LiteralPath (Join-Path $output 'SHA256SUMS.txt') -Raw).Trim()
+          if ($installerReceipt -cne "$setupHash  $([IO.Path]::GetFileName($setup))") { throw 'Installer checksum does not match the exact output' }
+          [ordered]@{
+            SourceCommit=$env:GITHUB_SHA
+            WorkflowRun=$env:GITHUB_RUN_ID
+            ImageOS=$env:ImageOS
+            ImageVersion=$env:ImageVersion
+            LauncherToolchain=($goEnv -join '/')
+            LauncherSHA256=$launcherHash
+            CompilerVersion=$isccItem.VersionInfo.FileVersion
+            CompilerSHA256=(Get-FileHash -Algorithm SHA256 -LiteralPath $iscc).Hash.ToLowerInvariant()
+            SetupSHA256=$setupHash
+            LegacyAddonSHA256=$env:LEGACY_SHA256
+            OfficialExtensionSHA256=$env:EXTENSION_SHA256
+            WindowProbeSHA256=$env:WINDOW_PROBE_SHA256
+            WindowJobSHA256=$env:WINDOW_JOB_SHA256
+          } | ConvertTo-Json -Depth 3 | Set-Content -Encoding utf8 (Join-Path $candidate 'BUILD-PROVENANCE.json')
+
+      - name: Require installed foreground Review, Apply, Undo, and Redo
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $candidate = Join-Path $env:RUNNER_TEMP 'swage-studio-gate'
+          $src = Join-Path $env:GITHUB_WORKSPACE 'installer'
+          $inputs = Join-Path $env:GITHUB_WORKSPACE 'studio-release-input'
+          $fixture = Join-Path $candidate 'fixture'
+          $blender = & (Join-Path $src 'fetch-native-fixture.ps1') -Output $fixture
+          $receipt = Join-Path $fixture 'OFFICIAL-BLENDER-SHA256.txt'
+          if (@($blender).Count -ne 1 -or -not (Test-Path -LiteralPath $blender -PathType Leaf) -or
+              -not (Test-Path -LiteralPath $receipt -PathType Leaf)) { throw 'Expected one verified Blender fixture with receipt' }
+          $provenance = Get-Content -LiteralPath (Join-Path $candidate 'BUILD-PROVENANCE.json') -Raw | ConvertFrom-Json
+          $build = Join-Path $candidate 'build'
+          $setup = Join-Path $build "Swage-Studio-$env:RELEASE_VERSION-Windows-x64-Setup.exe"
+          $evidence = Join-Path $candidate 'native'
+          & (Join-Path $src 'native-gate.ps1') -Setup $setup -SetupSHA256 $provenance.SetupSHA256 -Blender $blender -LiveWindowProbe (Join-Path $inputs 'live_window.py') -JobFixture (Join-Path $inputs 'desk-prop.swage-job.json') -Evidence $evidence
+          $native = Get-Content -LiteralPath (Join-Path $evidence 'NATIVE-SUMMARY.json') -Raw | ConvertFrom-Json
+          if ($native.SetupSHA256 -cne $provenance.SetupSHA256 -or -not $native.ForegroundReviewApplyUndoRedo -or
+              -not $native.IsolatedInstallAndUninstall -or ($native.ProfilesTested -join ',') -cne 'isolated') {
+            throw 'Native evidence does not cover the built setup and isolated profile'
+          }
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $setup).Hash.ToLowerInvariant() -cne $native.SetupSHA256) {
+            throw 'Setup bytes changed during the native gate'
+          }
+          # Stage known evidence files only. Leave the Blender fixture and temp profile behind.
+          $deliver = Join-Path $candidate 'verified-artifact'
+          New-Item -Path $deliver -ItemType Directory | Out-Null
+          $window = Join-Path $evidence 'Window evidence'
+          $files = @(
+            $setup
+            (Join-Path $build 'SHA256SUMS.txt')
+            (Join-Path $candidate 'BUILD-PROVENANCE.json')
+            $receipt
+            (Join-Path $evidence 'setup.log')
+            (Join-Path $evidence 'NATIVE-SUMMARY.json')
+            (Join-Path $window 'PASS.txt')
+            (Join-Path $window '01-Reviewed.png')
+            (Join-Path $window '02-Applied.png')
+            (Join-Path $window '03-Undone.png')
+            (Join-Path $window '04-Redone.png')
+          )
+          foreach ($file in $files) {
+            if (-not (Test-Path -LiteralPath $file -PathType Leaf) -or (Get-Item -LiteralPath $file).Length -eq 0) {
+              throw "Missing expected evidence: $file"
+            }
+            Copy-Item -LiteralPath $file -Destination $deliver
+          }
+          if ($native.StandardUserVerified) { 'Native isolated setup/foreground/uninstall passed as standard user.' >> $env:GITHUB_STEP_SUMMARY }
+          else { 'Native isolated setup/foreground/uninstall passed on hosted administrator; not standard-user evidence.' >> $env:GITHUB_STEP_SUMMARY }
+
+      - name: Preserve passed candidate and proof (not a release)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: swage-studio-0.1.0-native-windows-qa
+          path: '${{ runner.temp }}/swage-studio-gate/verified-artifact/'
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0

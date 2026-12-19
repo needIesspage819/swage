@@ -1,0 +1,29 @@
+SWAGE STUDIO — FIRST OPEN
+=========================
+
+Swage Studio is a native Blender add-on. It is not a Blender replacement.
+Install official 64-bit Blender separately from blender.org (4.3 or later).
+Use the release's build information for versions actually tested on Windows.
+
+ISOLATED MODE (default)
+Open Swage Studio from Start. It opens your selected Blender in a separate
+per-user Blender profile and activates Swage for that session. It does not
+touch the personal Blender profile. Dismiss Blender's splash if it appears.
+Press F3 and search for Open Swage Workspace, or use View3D > N > Swage.
+Blend files stay where you choose to save them.
+
+PERSONAL MODE (manual opt-in)
+Open Swage Studio from Start. It opens Blender using your personal profile.
+In Blender, open Edit > Preferences > Add-ons, choose Install from Disk,
+and select the local swage_studio.zip beside the installed SwageStudio.exe.
+If you prefer the Blender Extensions package, use swage_studio-extension.zip
+instead of the legacy ZIP; do not install both. Enable Swage Studio and use
+F3, Open Swage Workspace. Setup itself
+does not write your Blender preferences in this mode.
+
+SETUP, UPDATE, UNINSTALL
+Setup requires no admin, credentials, or internet downloads. Close any
+Swage Studio Blender window before updating. Run Setup again to switch
+profiles or pick a new Blender path. Use Apps > Installed apps to remove
+the launcher and its packaged add-on. Your personal Blender, personal
+add-ons, separate saved Blender profile and .blend files are not removed.

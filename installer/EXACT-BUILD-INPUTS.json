@@ -1,0 +1,26 @@
+{
+  "release_version": "0.1.0",
+  "installer_compiler": "Inno Setup 6.7.1",
+  "launcher_toolchain": "go1.27.5 windows/amd64 CGO_ENABLED=0",
+  "launcher_sha256": "18eabd38e2c690351e9a26ec89d77e69510a163d49f39ee5e9cddb1e08e6652b",
+  "legacy_sha256": "88844c871be5f15f944c39a6a277499d920f5c5a2754571f0a968d618be57644",
+  "extension_sha256": "e53904b79c14c3b4b8e6d37c6dbe8ab9bcc8f615db3c4313e23747990fe56d94",
+  "payload_manifest_sha256": "bd5f14727ebecae25e66bd2a4cc6083a267545a52ff3ed87729c6766d95317ca",
+  "sources": {
+    "setup.iss": "a3f9b037280d0a2c5c9cdad11fbde321afe61193800ecee1bb9d5a8e84c90d19",
+    "README.md": "11e653cc1af67aef7f7c6ff6aa969b8466bdc39215193471c435fe9a1c159f8a",
+    "WINDOWS-CI.md": "b7e7d9fb674b14f892c0ac5c5baf2e9088adcbf6632b7aaa8b986c2e0ec97148",
+    "START-HERE.txt": "b5e2b40df8d51dd663ddaa5b3c7879a79df1314dd7eb35f82d41e0fe76f92f32",
+    "build-setup.ps1": "8d3a6a2db695b81537c8f2eb850d3f8be5c206ef4a031486dd80e7480a77f374",
+    "native-gate.ps1": "0820f770d6d53870a8b121f62345056c9aa385644eb4ebcefe137306a9c7bcf2",
+    "prepare_payload.py": "ad3962874c9a42c44d1c4605cb72c3b6cf07d03d3652681dad1163b4dbfaef38",
+    "launcher/core.go": "ded9515b6b99ea7deb68cbb8dd556269fdf1f2ad15a422d17aaf1dbe15976639",
+    "launcher/main_windows.go": "dcd820477874926661aaa2bdf1f15915ea323c6c06b89c04c0f270c38e933b5d",
+    "launcher/core_test.go": "8478d93f2c79d840fa9c21ed749fe103eecc09e93ccb987b207310d7b509e874",
+    "launcher/go.mod": "ca6ed6f8a02ed4cb4b2d1bb8ec95af123b4cc2232dfd375ff9dab6e7307e9c0e",
+    "launcher/main_other.go": "b79498c7ef138670650ceb0b1fc2d100a76de2b4c12de7f63c8ab00ffc566eb0",
+    "fetch-native-fixture.ps1": "edd3612777aa93b2aa166123f1156baf49fdeabc9bb07e1961084640c071f127"
+  },
+  "setup_exe": null,
+  "setup_native_verified": false
+}
