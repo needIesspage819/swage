@@ -1,8 +1,21 @@
 # Swage
 
-AI-agent optimized Blender tool. Less waste, more quality.
+A Blender companion for agents. Build editable .blend files from compact recipes, inspect meshes, and export GLB.
 
 Swage is a lightweight Windows x64 interface and command runner for **your installed Blender**. Build boxes, cylinders, spheres and smooth turned profiles or hollow rings. Try examples/Optic-07.json for the full optical-lamp model. Agents write validated JSON recipes instead of new Python for routine modeling, inspection, and GLB export. The output is an editable, real Blender scene.
+
+## Optic 07
+
+A machined desktop light with an opal diffuser, turned rings, and a one-sided tilt hinge. Swage built the 96 meshes from [one recipe](examples/Optic-07.json); the finishing materials, lights and camera were set separately in Blender.
+
+![Optic 07, three-quarter render of the assembled light](docs/images/optic-07.jpg)
+
+![Optic 07, detail of the opal diffuser and metal tilt hinge](docs/images/optic-07-detail.jpg)
+
+The native Blender scene and re-imported GLB each contained 118,856 triangles across 96 meshes. This is a detailed showcase, not a claim that this asset has been optimized for Roblox.
+
+[Download Swage releases](https://github.com/needIesspage819/swage/releases) · [Swage ChatGPT plugin](https://chatgpt.com/plugins/Plugin_aa7716b3fe5881918d69e6c77060ea68)
+
 
 **Current preview: v0.1.3.** Blender is neither bundled nor replaced. The portable executable is an unsigned preview, not a system-wide installer. Windows automation gates are not evidence that a particular PC or Studio import was tested.
 
