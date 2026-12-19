@@ -194,7 +194,8 @@ jobs:
             publish=true
           fi
           test -s RELEASE-NOTES.md
-          grep -Fx "# Swage $(printf %s "$VERSION" | cut -c2-)" RELEASE-NOTES.md
+          sed 's/\r$//' RELEASE-NOTES.md > VERIFIED-RELEASE-NOTES.md
+          grep -Fx "# Swage $(printf %s "$VERSION" | cut -c2-)" VERIFIED-RELEASE-NOTES.md || { echo 'Release notes version mismatch.'; exit 1; }
           # PowerShell emits CRLF. Compare the recorded one-line hash without
           # letting any path in the manifest choose what this job reads.
           wanted="$(sha256sum "$asset")"
@@ -206,7 +207,7 @@ jobs:
           [[ -z "$existing_release" && -z "$existing_tag" ]] || { echo 'Release or tag already exists.'; exit 1; }
           gh release create "$VERSION" "$asset" SHA256SUMS.txt -R "$repo" --target "$GITHUB_SHA" --draft \
             --title "Swage $VERSION" \
-            --prerelease --notes-file RELEASE-NOTES.md
+            --prerelease --notes-file VERIFIED-RELEASE-NOTES.md
           [[ "$(gh release view "$VERSION" -R "$repo" --json isDraft --jq .isDraft)" == true ]]
           mkdir verify
           gh release download "$VERSION" -R "$repo" -p "$asset" -p SHA256SUMS.txt -D verify
