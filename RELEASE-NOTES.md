@@ -1,7 +1,6 @@
-# Swage 0.1.3
+# Swage 0.1.4
 
-- New smooth lathe profiles for turned bodies and hollow rings, with editable native geometry and optional per-mesh limits.
-- Export retains evaluated bevels on compatible meshes. Unsupported mixtures of baked modifiers and morphs are rejected rather than reduced.
-- An original 96-part precision desk light was built from the included Optic-07 recipe and reopened from GLB in Blender; all 118,856 triangles matched.
-- Windows x64 preview: exact packaged CLI and GUI smoke tested on GitHub Windows. Blender jobs verified on Linux; not an installer, not tested on your PC or in Roblox Studio.
-- Blender is required and installed separately; the app remains a focused agent companion, not an independent replacement for the full editor.
+- Add optional build templates for repeated parts. References may change only the name, position, and rotation; geometry, color, and limits still use the same strict validation.
+- The Optic 07 recipe now uses two templates for 60 repeated parts: 24,480 → 21,416 bytes in the same JSON formatting. Native Blender verified the same 96 meshes, world geometry, transforms, eight materials, and 118,856 triangles.
+- Expanded parts still obey your configured mesh triangle limits. Jobs do not overwrite existing files or modify input scenes. Recipes without templates still run.
+- Portable Windows x64 preview requires your installed Blender. Native Windows smoke results are recorded separately in the release package build information; Roblox Studio and your PC are not covered by the Blender tests.

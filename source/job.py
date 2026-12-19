@@ -158,10 +158,14 @@ def parse_job():
               "build": {"operation", "output", "parts"}}
     if not isinstance(operation, str) or operation not in wanted:
         raise ValueError("operation must be demo, inspect, export, or build")
-    if set(Job) - BUDGET_FIELDS != wanted[operation]:
-        raise ValueError(f"{operation} expects {', '.join(sorted(wanted[operation]))}, plus an optional budget")
+    fields = set(Job) - BUDGET_FIELDS
+    if operation == "build":
+        fields.discard("templates")
+    if fields != wanted[operation]:
+        optional = ", templates" if operation == "build" else ""
+        raise ValueError(f"{operation} expects {', '.join(sorted(wanted[operation]))}{optional} and an optional budget")
     budget = parse_budget(Job)
-    parts = validate_parts(Job["parts"]) if operation == "build" else None
+    parts = validate_parts(expand_templates(Job["parts"], Job.get("templates", {}))) if operation == "build" else None
     root = job_path.parent
     source = safe_path(root, Job["input"], ".blend") if "input" in Job else None
     output = safe_path(root, Job["output"],
@@ -354,6 +358,41 @@ def validate_parts(data):
         part["bevel"] = number(item.get("bevel", 0), 0, bevel_max, f"{tag} bevel")
         parts.append(part)
     return parts
+
+
+TEMPLATE_ID = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,39}\Z")
+TEMPLATE_OVERRIDES = {"name", "pos", "rotation"}
+MAX_TEMPLATES = 32
+
+
+def expand_templates(parts, templates):
+    """Expand local reusable geometry into the existing native part schema."""
+    if not isinstance(templates, dict) or len(templates) > MAX_TEMPLATES:
+        raise ValueError(f"templates must be an object with up to {MAX_TEMPLATES} named parts")
+    for key, body in templates.items():
+        if not TEMPLATE_ID.fullmatch(key):
+            raise ValueError("template names must be 1 to 40 letters, digits, '_' or '-', starting with a letter")
+        if not isinstance(body, dict) or "use" in body:
+            raise ValueError(f"template {key!r} must contain a full native part, not another template reference")
+        try:
+            validate_parts([body])
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"template {key!r}: {exc}") from None
+    if not isinstance(parts, list):
+        return parts  # existing part-list reporting is authoritative
+    expanded = []
+    for index, part in enumerate(parts, start=1):
+        if not isinstance(part, dict) or "use" not in part:
+            expanded.append(part)
+            continue
+        unknown = part.keys() - TEMPLATE_OVERRIDES - {"use"}
+        if unknown:
+            raise ValueError(f"part {index} template references can override only name, pos, or rotation")
+        key = part["use"]
+        if not isinstance(key, str) or key not in templates:
+            raise ValueError(f"part {index} must use a defined template")
+        expanded.append(dict(templates[key], **{k: v for k, v in part.items() if k != "use"}))
+    return expanded
 
 
 def build_geometry(parts, label):

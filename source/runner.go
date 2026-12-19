@@ -26,7 +26,7 @@ import (
 var worker []byte
 
 const appName = "Swage"
-const appVersion = "0.1.3"
+const appVersion = "0.1.4"
 const resultPrefix = "BLENDER_AGENT_RESULT "
 const jobTimeout = 5 * time.Minute
 const maxCustomTriangles = 10_000_000 // Matches the bundled worker input bound.
@@ -129,7 +129,7 @@ func decodeJob(r io.Reader) (jobSpec, error) {
 		return j, fmt.Errorf("job JSON is too large")
 	}
 	// Primitive-scene job contents are validated by the bundled worker. Only
-	// that engine knows the declarative build fields; this launcher never turns
+	// that engine knows the declarative build fields and templates; this launcher never turns
 	// them into Python source or process arguments.
 	data = bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf})
 	if err = json.Unmarshal(data, &j); err != nil {
@@ -366,7 +366,7 @@ func checkResult(result json.RawMessage, operation string) error {
 
 func cli(args []string, stdout, stderr io.Writer) int {
 	usage := func(w io.Writer) {
-		fmt.Fprintf(w, "%s %s\n\nGUI: open the application and choose blender.exe and a project folder.\nCLI: run --blender ABSOLUTE_PATH --job ABSOLUTE_JSON\nOperations: demo, inspect, export, build. Jobs can only read or write inside the job file's folder.\nOptional JSON budget: preset=\"roblox\" or triangle_limit (1–10,000,000); omit both for no budget.\n", appName, appVersion)
+		fmt.Fprintf(w, "%s %s\n\nGUI: open the application and choose blender.exe and a project folder.\nCLI: run --blender ABSOLUTE_PATH --job ABSOLUTE_JSON\nOperations: demo, inspect, export, build. Jobs can only read or write inside the job file's folder.\nOptional JSON budget: preset=\"roblox\" or triangle_limit (1–10,000,000); omit both for no budget.\nOptional build templates: refer to a defined part with use; override only name, pos, and rotation.\n", appName, appVersion)
 	}
 	if len(args) == 1 && (args[0] == "--version" || args[0] == "version") {
 		fmt.Fprintf(stdout, "%s %s\n", appName, appVersion)

@@ -112,6 +112,33 @@ func TestRunJobPickerAcceptsLatheWithoutRewriting(t *testing.T) {
 	}
 }
 
+func TestTemplateRecipePassThrough(t *testing.T) {
+	work := t.TempDir()
+	path := filepath.Join(work, "template recipe.json")
+	plan := []byte(`{"operation":"build","output":"yoke.blend","preset":"roblox","templates":{"part":{"kind":"box","size":[1,2,3]}},"parts":[{"use":"part","name":"Yoke","pos":[0,1,2],"rotation":[0,20,0]}]}`)
+	if err := os.WriteFile(path, plan, 0600); err != nil {
+		t.Fatal(err)
+	}
+	job, err := readWorkspaceJob(work, path)
+	if err != nil || job.Operation != "build" || job.Output != "yoke.blend" || job.Preset != "roblox" {
+		t.Fatalf("template plan rejected: %+v, %v", job, err)
+	}
+	readback, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(readback, plan) {
+		t.Fatalf("template plan rewritten: %v", err)
+	}
+	notBuild := `{"operation":"inspect","input":"yoke.blend","templates":{}}`
+	if _, err := decodeJob(strings.NewReader(notBuild)); err == nil {
+		t.Fatalf("templates should be build-only")
+	}
+	var stdout, stderr bytes.Buffer
+	if code := cli([]string{"help"}, &stdout, &stderr); code != 0 ||
+		!strings.HasPrefix(stdout.String(), "Swage 0.1.4") ||
+		!strings.Contains(stdout.String(), "Optional build templates") || stderr.Len() != 0 {
+		t.Fatalf("help metadata incorrect: %d %s %s", code, stdout.String(), stderr.String())
+	}
+}
+
 func TestFixedArguments(t *testing.T) {
 	a := blenderArgs(`C:\System Temp\job.py`, `D:\Project Folder\作業.json`)
 	want := []string{"--background", "--factory-startup", "--disable-autoexec", "--python-exit-code", "1", "--python", `C:\System Temp\job.py`, "--", `D:\Project Folder\作業.json`}
