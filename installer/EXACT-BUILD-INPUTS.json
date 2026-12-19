@@ -12,7 +12,7 @@
     "WINDOWS-CI.md": "b7e7d9fb674b14f892c0ac5c5baf2e9088adcbf6632b7aaa8b986c2e0ec97148",
     "START-HERE.txt": "b5e2b40df8d51dd663ddaa5b3c7879a79df1314dd7eb35f82d41e0fe76f92f32",
     "build-setup.ps1": "91b630d2af39fb587b51ea55c20d5501c3980d19f18e7872c44372de6c0b847c",
-    "native-gate.ps1": "0820f770d6d53870a8b121f62345056c9aa385644eb4ebcefe137306a9c7bcf2",
+    "native-gate.ps1": "cba29b8aa213d1d0b349209705769ddf8a5412ee797810ef89eede11026e5294",
     "prepare_payload.py": "ad3962874c9a42c44d1c4605cb72c3b6cf07d03d3652681dad1163b4dbfaef38",
     "launcher/core.go": "d52b2f3344a91b178b19379fa0bb3f7b70fad4c76e6d7ff0d7369eeaae3d5ddc",
     "launcher/main_windows.go": "dcd820477874926661aaa2bdf1f15915ea323c6c06b89c04c0f270c38e933b5d",

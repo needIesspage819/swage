@@ -25,7 +25,7 @@ jobs:
       RELEASE_VERSION: '0.1.0'
       LEGACY_SHA256: '88844c871be5f15f944c39a6a277499d920f5c5a2754571f0a968d618be57644'
       EXTENSION_SHA256: 'e53904b79c14c3b4b8e6d37c6dbe8ab9bcc8f615db3c4313e23747990fe56d94'
-      WINDOW_PROBE_SHA256: '9ca6eeb235552f5ad0c5bad8a85ed218f26365138c898372a0cd5e55142d148b'
+      WINDOW_PROBE_SHA256: 'e9fc0b0ed61f2c22f44b76cd578b680aad55e686bc99062f5f9fabeeeb1211ca'
       WINDOW_JOB_SHA256: '291ab281d7f3cb2a3330b7ddd93697037d34a88459131ee7a462218f1d6e7a4e'
       GOTOOLCHAIN: local
       GOPROXY: 'off'
@@ -112,6 +112,7 @@ jobs:
           } | ConvertTo-Json -Depth 3 | Set-Content -Encoding utf8 (Join-Path $candidate 'BUILD-PROVENANCE.json')
 
       - name: Require installed foreground Review, Apply, Undo, and Redo
+        id: foreground-gate
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
@@ -149,6 +150,8 @@ jobs:
             (Join-Path $evidence 'setup.log')
             (Join-Path $evidence 'NATIVE-SUMMARY.json')
             (Join-Path $window 'PASS.txt')
+            (Join-Path $evidence 'NATIVE-STAGES.txt')
+            (Join-Path $window 'PROBE-STAGES.txt')
             (Join-Path $window '01-Reviewed.png')
             (Join-Path $window '02-Applied.png')
             (Join-Path $window '03-Undone.png')
@@ -171,3 +174,53 @@ jobs:
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
+
+      - name: Collect failed native-gate diagnostics (no installer)
+        if: failure() && steps.foreground-gate.outcome == 'failure'
+        id: foreground-diagnostics
+        run: |
+          $ErrorActionPreference='Stop'
+          $candidate = Join-Path $env:RUNNER_TEMP 'swage-studio-gate'
+          $folder = Join-Path $candidate 'native'
+          $visual = Join-Path $folder 'Window evidence'
+          $dest = Join-Path $candidate 'failure-diagnostics'
+          New-Item -Path $dest -ItemType Directory | Out-Null
+          $allowed = @(
+            (Join-Path $folder 'NATIVE-STAGES.txt')
+            (Join-Path $visual 'PROBE-STAGES.txt')
+            (Join-Path $visual '01-Reviewed.png')
+            (Join-Path $visual '02-Applied.png')
+            (Join-Path $visual '03-Undone.png')
+            (Join-Path $visual '04-Redone.png')
+          )
+          foreach ($file in $allowed) {
+            if (Test-Path -LiteralPath $file -PathType Leaf) {
+              $item = Get-Item -LiteralPath $file
+              if ($item.Length -gt 0 -and $item.Length -le 8388608 -and
+                  ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0) {
+                Copy-Item -LiteralPath $file -Destination $dest
+              }
+            }
+          }
+          # Runner-only diagnostic fields; no hardware IDs, paths, accounts, or raw logs.
+          $display = @()
+          try {
+            $display = @(Get-CimInstance -ClassName Win32_VideoController -OperationTimeoutSec 6 -ErrorAction Stop |
+              ForEach-Object { [ordered]@{Name=$_.Name; DriverVersion=$_.DriverVersion} })
+          } catch { Write-Host 'Video adapter metadata unavailable' }
+          [ordered]@{
+            Result='FAILED - diagnostics only, not release evidence'
+            ImageOS=$env:ImageOS
+            ImageVersion=$env:ImageVersion
+            Interactive=[Environment]::UserInteractive
+            DisplayAdapters=$display
+          } | ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8 -LiteralPath (Join-Path $dest 'FAILURE-CONTEXT.json')
+
+      - name: Preserve diagnostics on a failed native gate
+        if: failure() && steps.foreground-diagnostics.outcome == 'success'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: swage-studio-0.1.0-native-windows-failure-diagnostics
+          path: '${{ runner.temp }}/swage-studio-gate/failure-diagnostics/'
+          if-no-files-found: error
+          retention-days: 7

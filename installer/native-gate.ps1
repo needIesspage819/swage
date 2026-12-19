@@ -28,6 +28,11 @@ if ($SetupSHA256 -cnotmatch '^[0-9a-f]{64}$' -or (Get-FileHash -Algorithm SHA256
   throw 'Check the exact Setup.exe SHA'
 }
 $folder = (New-Item -ItemType Directory -Path $Evidence).FullName
+function Record-Stage([string]$Stage) {
+  Write-Host "SWAGE_NATIVE $Stage"
+  Add-Content -Encoding ascii -LiteralPath (Join-Path $folder 'NATIVE-STAGES.txt') -Value $Stage
+}
+Record-Stage 'checking-exact-setup'
 $keep = Join-Path $folder 'Existing project.blend'
 'preservation sentinel, not an actual Blender scene' | Set-Content -Encoding ascii $keep
 $before = (Get-FileHash -Algorithm SHA256 -LiteralPath $keep).Hash
@@ -55,11 +60,13 @@ function Wait-Exact([Diagnostics.Process]$Child, [int]$Milliseconds, [string]$Wh
 $setupChild = DirectStart $setupExe @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SwageEditorOnly=1',
     '/ProfileMode=isolated', "/BlenderPath=$blenderExe", "/LOG=$(Join-Path $folder 'setup.log')")
 Wait-Exact $setupChild 90000 'setup'
+Record-Stage 'setup-exited-successfully'
 $values = Get-ItemProperty -LiteralPath $registry
 if ($values.ProfileMode -cne 'isolated' -or $values.BlenderPath -cne $blenderExe) { throw 'Unexpected installed prerequisites or mode' }
 $launcher = Join-Path $install 'SwageStudio.exe'
 $launcherChild = DirectStart $launcher @()
 Wait-Exact $launcherChild 15000 'installed Swage Studio launcher'
+Record-Stage 'launcher-started-blender'
 $nativeChild = $null
 try {
   for ($i=0; $i -lt 80; $i++) {
@@ -76,7 +83,9 @@ try {
     throw 'Installed launcher did not open a real foreground Blender window'
   }
   $windowTitle = $nativeChild.MainWindowTitle
+  Record-Stage 'ordinary-blender-window-observed'
   if (-not $nativeChild.CloseMainWindow() -or -not $nativeChild.WaitForExit(10000)) { throw 'Could not cleanly close the fixture window' }
+  Record-Stage 'ordinary-blender-window-closed'
 } finally {
   if ($null -ne $nativeChild -and -not $nativeChild.HasExited) { $nativeChild.Kill($true) }
 }
@@ -94,7 +103,45 @@ $envOverrides = @{
 }
 $blenderChild = DirectStart $blenderExe @('--disable-autoexec','--offline-mode','--addons','swage_studio',
     '--python-exit-code','23','--python',$test,'--',$job,$visual) $envOverrides
-Wait-Exact $blenderChild 120000 'Blender foreground Review/Apply/Undo/Redo'
+Record-Stage 'foreground-probe-spawned'
+function Wait-EditorProbe([Diagnostics.Process]$Child, [string]$Visual, [int]$Milliseconds) {
+  $watch = [Diagnostics.Stopwatch]::StartNew()
+  $fail = Join-Path $Visual 'FAIL.txt'
+  $windowSeen = $false
+  try {
+    while ($watch.ElapsedMilliseconds -lt $Milliseconds) {
+      $exited = $Child.WaitForExit(250)
+      if (Test-Path -LiteralPath $fail -PathType Leaf) {
+        Record-Stage 'foreground-probe-reported-error'
+        throw 'Foreground Blender probe reported a test assertion or execution failure'
+      }
+      if ($exited) {
+        if ($Child.ExitCode -ne 0) {
+          Record-Stage 'foreground-probe-nonzero-exit'
+          throw "Foreground Blender probe exited with code $($Child.ExitCode)"
+        }
+        Record-Stage 'foreground-probe-exited-successfully'
+        return
+      }
+      if (-not $windowSeen) {
+        $Child.Refresh()
+        if ($Child.MainWindowHandle -ne 0) {
+          $windowSeen = $true
+          Record-Stage 'foreground-probe-window-observed'
+        }
+      }
+    }
+    Record-Stage 'foreground-probe-timeout'
+    throw 'Blender foreground Review/Apply/Undo/Redo timed out'
+  } finally {
+    if (-not $Child.HasExited) {
+      $Child.Kill($true)
+      [void]$Child.WaitForExit(5000)
+    }
+    $Child.Dispose()
+  }
+}
+Wait-EditorProbe $blenderChild $visual 120000
 if (-not (Test-Path -LiteralPath (Join-Path $visual 'PASS.txt') -PathType Leaf) -or
     (Test-Path -LiteralPath (Join-Path $visual 'FAIL.txt')) -or
     @(Get-ChildItem -Path $visual -Filter '*.png' -File).Count -ne 4) {
@@ -104,6 +151,7 @@ $uninstall = @(Get-ChildItem -LiteralPath $install -Filter 'unins*.exe' -File)
 if ($uninstall.Count -ne 1) { throw 'Missing or ambiguous uninstaller' }
 $uninstallerChild = DirectStart $uninstall[0].FullName @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART')
 Wait-Exact $uninstallerChild 90000 'uninstall'
+Record-Stage 'uninstaller-exited-successfully'
 if ((Test-Path -LiteralPath $launcher) -or (Test-Path -LiteralPath $registry) -or
     (Get-FileHash -Algorithm SHA256 -LiteralPath $keep).Hash -cne $before) { throw 'Uninstall did not preserve scoped state' }
 @{
